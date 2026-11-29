@@ -415,8 +415,145 @@ export function apply(ctx) {
   // ---- Install / settings / detection routes ------------------------------
 
   // ---- Model sync: Magpie gateway -> DSH llm-pi-ai provider ----------------
-  // Explicit, user-triggered only. Nothing here runs on activation, engine
-  // start, or a timer: the Client calls this route from the "加载模型" button.
+  // `syncModelsFromEngine()` is the single source of truth for pulling the
+  // model catalogue from the plugin's OWN embedded engine and merging it into
+  // DSH's `llm-pi-ai.magpie` provider. It is called by the manual "加载模型"
+  // route and, automatically, once after each engine start.
+  let syncInFlight = null
+
+  async function syncModelsFromEngine() {
+    // Coalesce concurrent callers (manual click + auto-sync racing on start).
+    if (syncInFlight) return syncInFlight
+    syncInFlight = (async () => {
+      const descriptor = (ctx.settings?.describe?.() ?? [])
+        .find((row) => row && row.ns === 'llm-pi-ai')
+
+      // Source is ALWAYS the plugin's OWN embedded engine - never the desktop
+      // Magpie. The built-in engine runs on its private, isolated data dir
+      // and a random loopback port, so the two instances never conflict. We
+      // also write that gateway URL into the route's baseURL so DSH calls
+      // these models through the built-in engine too, keeping the model
+      // list and the calling endpoint consistent.
+      const live = engine.status()
+      if (live.state !== 'ready' || !live.gatewayUrl) {
+        throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
+      }
+      const currentProvider = descriptor?.value?.providers?.magpie
+      const base = live.gatewayUrl
+      const url = modelsUrlFromBase(base)
+      // The gateway can accept connections before its /v1/models handler is
+      // fully warmed up. Retry a few times for the automatic sync in particular.
+      let response = null
+      let lastError = null
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          response = await fetch(url, {
+            headers: { accept: 'application/json' },
+            signal: AbortSignal.timeout(15000),
+          })
+          if (response.ok) break
+          lastError = new Error(`模型列表请求失败：HTTP ${response.status} (${url})`)
+        } catch (error) {
+          lastError = error
+        }
+        if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 400))
+      }
+      if (!response || !response.ok) throw lastError || new Error(`模型列表请求失败 (${url})`)
+      const payload = await response.json()
+      const data = Array.isArray(payload?.data) ? payload.data : []
+      const mapped = data.map(toDshModel).filter(Boolean)
+      if (mapped.length === 0) throw new Error('Magpie 网关未返回任何可用模型')
+
+      // Merge with the existing catalog: add missing ids, refresh metadata
+      // of ids already present, and keep every unrelated model untouched.
+      const existing = Array.isArray(currentProvider?.models) ? currentProvider.models : []
+      const byId = new Map()
+      for (const model of existing) {
+        if (model && typeof model.id === 'string') byId.set(model.id, model)
+      }
+      let added = 0
+      let updated = 0
+      for (const model of mapped) {
+        if (byId.has(model.id)) {
+          updated++
+          byId.set(model.id, { ...byId.get(model.id), ...model })
+        } else {
+          added++
+          byId.set(model.id, model)
+        }
+      }
+      const models = [...byId.values()]
+
+      // Write back the WHOLE provider profile, not just `models`. DSH's
+      // strict validator re-parses the full route, so route-level fields
+      // (`api`, `baseURL`, `apiKeyEnv`, ...) must be present or models that
+      // the installed catalog does not describe are rejected as "needs an
+      // api". Reusing the descriptor's value keeps the ordinary fields, but
+      // NOT `apiKeyEnv`: DSH marks it a secret and redacts it from every
+      // descriptor view, so it must be restored explicitly. Otherwise the
+      // route loses its credential and pi-ai reports
+      // "No API key for provider: magpie" on the next request.
+      const providerPatch = { ...(currentProvider || {}), models }
+      if (!providerPatch.api) providerPatch.api = 'openai-completions'
+      // Restore the credential reference from the plugin-owned constant;
+      // never trust the redacted descriptor to carry it.
+      providerPatch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
+      // DSH must call these models through the same built-in gateway we
+      // discovered them from, not the desktop Magpie on 3425.
+      providerPatch.baseURL = `${base.replace(/\/+$/, '')}/v1`
+      await ctx.settings.update(
+        'llm-pi-ai',
+        { providers: { magpie: providerPatch } },
+        descriptor?.revision,
+      )
+
+      // The built-in gateway needs no real key, but pi-ai's OpenAI client
+      // insists on an apiKey for the route. Keep the referenced credential
+      // populated with a harmless placeholder so DSH requests are admitted.
+      // `set` persists immediately and takes effect on the next request.
+      if (providerPatch.apiKeyEnv) {
+        try {
+          // Unconditionally (re)store the placeholder: `set` fires
+          // credentials/reference-updated so a stale runtime cache is
+          // refreshed even when the value on disk is already correct.
+          await ctx.credentials?.set?.(providerPatch.apiKeyEnv, 'magpie')
+        } catch (error) {
+          ctx.logger?.warn?.(`[dsh-magpie] could not set gateway credential: ${String(error?.message ?? error)}`)
+        }
+      }
+      ctx.logger?.info?.(`[dsh-magpie] loaded ${mapped.length} models from ${url} (added ${added}, updated ${updated})`)
+      return {
+        ok: true,
+        source: base,
+        fetched: mapped.length,
+        added,
+        updated,
+        total: models.length,
+      }
+    })().finally(() => { syncInFlight = null })
+    return syncInFlight
+  }
+
+  // Automatically sync once after the engine becomes ready. The built-in
+  // gateway uses a random loopback port that changes on every start/restart,
+  // so sync is needed both to refresh the catalogue and to update `baseURL`.
+  // Deduplicate by gateway URL: consecutive start() calls that reuse an
+  // already-ready engine must not trigger repeated syncs. A failed auto-sync
+  // clears the marker so a later start can retry.
+  let autoSyncedGateway = null
+  function autoSyncAfterStart() {
+    const s = engine.status()
+    if (s.state !== 'ready' || !s.gatewayUrl) return
+    if (autoSyncedGateway === s.gatewayUrl) return
+    autoSyncedGateway = s.gatewayUrl
+    void syncModelsFromEngine().then((result) => {
+      ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.fetched} models after engine start (${s.gatewayUrl})`)
+    }).catch((error) => {
+      if (autoSyncedGateway === s.gatewayUrl) autoSyncedGateway = null
+      ctx.logger?.warn?.(`[dsh-magpie] auto model sync after engine start failed: ${String(error?.message ?? error)}`)
+    })
+  }
+
   registerRoute({
     kind: 'exact',
     path: '/api/dsh-magpie/load-models',
@@ -424,98 +561,8 @@ export function apply(ctx) {
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
       if (!admit(req, res)) return
       try {
-        const descriptor = (ctx.settings?.describe?.() ?? [])
-          .find((row) => row && row.ns === 'llm-pi-ai')
-
-        // Source is ALWAYS the plugin's OWN embedded engine - never the desktop
-        // Magpie. The built-in engine runs on its private, isolated data dir
-        // and a random loopback port, so the two instances never conflict. We
-        // also write that gateway URL into the route's baseURL so DSH calls
-        // these models through the built-in engine too, keeping the model
-        // list and the calling endpoint consistent.
-        const live = engine.status()
-        if (live.state !== 'ready' || !live.gatewayUrl) {
-          throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
-        }
-        const currentProvider = descriptor?.value?.providers?.magpie
-        const base = live.gatewayUrl
-        const url = modelsUrlFromBase(base)
-        const response = await fetch(url, {
-          headers: { accept: 'application/json' },
-          signal: AbortSignal.timeout(15000),
-        })
-        if (!response.ok) throw new Error(`模型列表请求失败：HTTP ${response.status} (${url})`)
-        const payload = await response.json()
-        const data = Array.isArray(payload?.data) ? payload.data : []
-        const mapped = data.map(toDshModel).filter(Boolean)
-        if (mapped.length === 0) throw new Error('Magpie 网关未返回任何可用模型')
-
-        // Merge with the existing catalog: add missing ids, refresh metadata
-        // of ids already present, and keep every unrelated model untouched.
-        const existing = Array.isArray(currentProvider?.models) ? currentProvider.models : []
-        const byId = new Map()
-        for (const model of existing) {
-          if (model && typeof model.id === 'string') byId.set(model.id, model)
-        }
-        let added = 0
-        let updated = 0
-        for (const model of mapped) {
-          if (byId.has(model.id)) {
-            updated++
-            byId.set(model.id, { ...byId.get(model.id), ...model })
-          } else {
-            added++
-            byId.set(model.id, model)
-          }
-        }
-        const models = [...byId.values()]
-
-        // Write back the WHOLE provider profile, not just `models`. DSH's
-        // strict validator re-parses the full route, so route-level fields
-        // (`api`, `baseURL`, `apiKeyEnv`, ...) must be present or models that
-        // the installed catalog does not describe are rejected as "needs an
-        // api". Reusing the descriptor's value keeps the ordinary fields, but
-        // NOT `apiKeyEnv`: DSH marks it a secret and redacts it from every
-        // descriptor view, so it must be restored explicitly. Otherwise the
-        // route loses its credential and pi-ai reports
-        // "No API key for provider: magpie" on the next request.
-        const providerPatch = { ...(currentProvider || {}), models }
-        if (!providerPatch.api) providerPatch.api = 'openai-completions'
-        // Restore the credential reference from the plugin-owned constant;
-        // never trust the redacted descriptor to carry it.
-        providerPatch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
-        // DSH must call these models through the same built-in gateway we
-        // discovered them from, not the desktop Magpie on 3425.
-        providerPatch.baseURL = `${base.replace(/\/+$/, '')}/v1`
-        await ctx.settings.update(
-          'llm-pi-ai',
-          { providers: { magpie: providerPatch } },
-          descriptor?.revision,
-        )
-
-        // The built-in gateway needs no real key, but pi-ai's OpenAI client
-        // insists on an apiKey for the route. Keep the referenced credential
-        // populated with a harmless placeholder so DSH requests are admitted.
-        // `set` persists immediately and takes effect on the next request.
-        if (providerPatch.apiKeyEnv) {
-          try {
-            // Unconditionally (re)store the placeholder: `set` fires
-            // credentials/reference-updated so a stale runtime cache is
-            // refreshed even when the value on disk is already correct.
-            await ctx.credentials?.set?.(providerPatch.apiKeyEnv, 'magpie')
-          } catch (error) {
-            ctx.logger?.warn?.(`[dsh-magpie] could not set gateway credential: ${String(error?.message ?? error)}`)
-          }
-        }
-        ctx.logger?.info?.(`[dsh-magpie] loaded ${mapped.length} models from ${url} (added ${added}, updated ${updated})`)
-        sendJson(res, 200, {
-          ok: true,
-          source: base,
-          fetched: mapped.length,
-          added,
-          updated,
-          total: models.length,
-        })
+        const result = await syncModelsFromEngine()
+        sendJson(res, 200, result)
       } catch (error) {
         sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
       }
@@ -584,6 +631,9 @@ export function apply(ctx) {
         if (epoch !== operationEpoch) return
         operationEpoch++
         ctx.logger?.info?.(`[dsh-magpie] manual install finished: ${result.tag}`)
+        // install() restarts a previously running engine; sync against the
+        // (possibly new) gateway once it is ready again.
+        autoSyncAfterStart()
       }).catch((error) => {
         ctx.logger?.warn?.(`[dsh-magpie] manual install failed: ${String(error?.message ?? error)}`)
       })
@@ -666,6 +716,7 @@ export function apply(ctx) {
           return sendJson(res, 503, { ok: false, error: String(error?.message ?? error) })
         }
       }
+      autoSyncAfterStart()
       sendJson(res, 200, { ok: true, url: `${UI_MOUNT}/` })
     },
   })
@@ -689,6 +740,7 @@ export function apply(ctx) {
           if (engine.status().state === 'ready') break
           await new Promise((resolve) => setTimeout(resolve, 150))
         }
+        if (engine.status().state === 'ready') autoSyncAfterStart()
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
             await engine.proxy(req, res, upstreamPath + url.search)
@@ -699,6 +751,7 @@ export function apply(ctx) {
             if (attempt === 2) throw error
             if (epochChanged(epoch)) throw new Error('engine changed during GUI request; retry')
             await engine.start()
+            if (engine.status().state === 'ready') autoSyncAfterStart()
             await new Promise((resolve) => setTimeout(resolve, 150))
           }
         }
@@ -737,6 +790,7 @@ export function apply(ctx) {
         try {
           if (action === 'start') {
             const s = await engine.start()
+            if (s.state === 'ready') autoSyncAfterStart()
             sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/`, error: s.error })
           } else if (action === 'stop') {
             const s = await engine.stop()
@@ -754,6 +808,7 @@ export function apply(ctx) {
             if (epochChanged(epoch)) throw new Error('engine changed during reset; retry')
             const s = await engine.start()
             operationEpoch++
+            if (s.state === 'ready') autoSyncAfterStart()
             sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/` })
           }
         } catch (error) {
