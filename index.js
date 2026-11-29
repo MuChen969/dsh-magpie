@@ -299,7 +299,11 @@ export function apply(ctx) {
       return
     }
     if (op.phase !== 'settled') return
-    if (op.application === 'failed' || op.application === 'cancelled') {
+    // DSH's application enum has five members, not three: `restart-required`
+    // is the default when no HMR service is present, and `overridden` means a
+    // higher-priority layer won. Only `applied` proves the bundle is really
+    // gone, so anything else clears the pending state rather than purging.
+    if (op.application !== 'applied') {
       removeStarted = false
       if (purgeTimer) { clearTimeout(purgeTimer); purgeTimer = null }
       return
@@ -495,7 +499,14 @@ export function apply(ctx) {
 
       // Merge with the existing catalog: add missing ids, refresh metadata
       // of ids already present, and keep every unrelated model untouched.
-      const existing = Array.isArray(currentProvider?.models) ? currentProvider.models : []
+      // `settings.update()` merges plain objects but REPLACES arrays, so the
+      // whole list must be rebuilt here. Reading it from a descriptor that is
+      // momentarily unavailable would yield `[]` and silently delete every
+      // model the user configured, so an unreadable provider aborts instead.
+      if (!currentProvider || typeof currentProvider !== 'object') {
+        throw new Error('无法读取 DSH 的 llm-pi-ai → magpie provider 配置，已中止同步以免覆盖现有模型。请重启 DSH 后重试。')
+      }
+      const existing = Array.isArray(currentProvider.models) ? currentProvider.models : []
       const byId = new Map()
       for (const model of existing) {
         if (model && typeof model.id === 'string') byId.set(model.id, model)
@@ -791,23 +802,6 @@ export function apply(ctx) {
         if (!res.headersSent) sendJson(res, 503, { ok: false, error: String(error?.message ?? error) })
         else res.end()
       }
-    },
-  })
-
-  registerRoute({
-    kind: 'exact',
-    path: '/__dsh_magpie_diag',
-    handler: async (req, res) => {
-      if (!admit(req, res)) return
-      if (req.method === 'POST') {
-        const body = await readBody(req)
-        void appendDiag(
-          join(DATA_DIR, 'browser-diag.log'),
-          `[${new Date().toISOString()}] ${JSON.stringify(body)}\n`,
-        )
-      }
-      res.writeHead(200, { 'content-type': 'text/plain' })
-      res.end('ok')
     },
   })
 

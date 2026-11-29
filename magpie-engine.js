@@ -53,6 +53,11 @@ export function normalizeMirror(input) {
       if (u.protocol !== 'https:') return ''
       s = `${u.protocol}//${u.host}${u.pathname === '/' ? '/' : u.pathname.replace(/\/+$/, '') + '/'}`
     } else {
+      // A non-http(s) scheme must be refused, not "repaired": prefixing
+      // `https://` onto `ftp://a.com/` would otherwise yield the nonsense
+      // prefix `https://ftp://a.com/`, which then silently rewrites every
+      // download URL into an unreachable one.
+      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return ''
       s = `https://${s}`
       if (!s.endsWith('/')) s += '/'
     }
@@ -281,21 +286,74 @@ function readBinaryVersion(binary) {
 }
 
 /**
+ * Read the version marker the engine writes after a successful run. It lives
+ * in the engine's own config tree, so a self-update refreshes it even though
+ * the install-time sidecar beside the binary still names the old release.
+ */
+function readEngineReportedVersion(home) {
+  try {
+    const text = readFileSync(path.join(home, 'config', 'magpie', 'last-version'), 'utf8').trim()
+    return text || null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Compare two release tags, tolerating a leading `v` and differing segment
+ * counts. Returns a positive number when `a` is newer than `b`, 0 when equal.
+ */
+function compareTags(a, b) {
+  const segments = (value) => String(value ?? '').trim().replace(/^v/i, '')
+    .split(/[.+-]/)
+    .map((part) => {
+      const n = Number.parseInt(part, 10)
+      return Number.isFinite(n) ? n : 0
+    })
+  const left = segments(a)
+  const right = segments(b)
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const l = left[i] ?? 0
+    const r = right[i] ?? 0
+    if (l !== r) return l - r
+  }
+  return 0
+}
+
+/**
  * Verify an installed binary against the SHA-256 recorded at install time.
  * This is a local tamper check (not a fresh download): if anything replaced the
  * file after installation, refuse to execute it. A missing sidecar is treated
  * as "cannot verify" and reported, so callers can decide their policy.
+ *
+ * The engine updates itself in place, which legitimately rewrites the binary
+ * and invalidates the sidecar written by our install. A plain mismatch check
+ * therefore locks the user out after every self-update, with no recovery short
+ * of deleting a ~100 MB binary. So a mismatch is re-classified as a self-update
+ * (and the sidecar re-anchored) only when the engine's own version marker moved
+ * away from the version we recorded; a binary swapped without that marker
+ * changing still fails closed.
  */
-async function verifyInstalledBinary(binary) {
-  const expected = readBinaryVersionInfo(binary).sha256
+async function verifyInstalledBinary(binary, home, logger) {
+  const recorded = readBinaryVersionInfo(binary)
+  const expected = recorded.sha256
   if (!expected) return { ok: false, reason: 'no recorded SHA-256 sidecar' }
+  let actual
   try {
-    const actual = await sha256File(binary)
-    if (actual !== expected) return { ok: false, reason: `SHA-256 mismatch: got ${actual}, expected ${expected}` }
-    return { ok: true }
+    actual = await sha256File(binary)
   } catch (error) {
     return { ok: false, reason: String(error?.message ?? error) }
   }
+  if (actual === expected) return { ok: true }
+
+  const reported = readEngineReportedVersion(home)
+  if (reported && recorded.tag && compareTags(reported, recorded.tag) !== 0) {
+    const tag = `v${String(reported).replace(/^v/i, '')}`
+    await writeBinaryVersion(binary, tag, actual)
+    logger?.info?.(`[magpie-engine] engine self-updated to ${tag}; re-anchored binary verification`)
+    return { ok: true, selfUpdated: true, version: tag }
+  }
+  return { ok: false, reason: `SHA-256 mismatch: got ${actual}, expected ${expected}` }
 }
 
 /** Quick check: is a usable binary already present in the managed bin dir? */
@@ -528,9 +586,16 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     }
     // Refuse to execute a binary that changed after installation. Guards
     // against tampering in the managed bin directory between install and boot.
-    const verified = await verifyInstalledBinary(info.file)
+    // A legitimate engine self-update is recognised here and re-anchored.
+    const verified = await verifyInstalledBinary(info.file, home, logger)
     if (!verified.ok) {
-      throw engineError(`installed binary failed verification (${verified.reason}). Reinstall the engine from the plugin page.`)
+      // The install button is disabled while an engine is present, so naming
+      // only "reinstall" would send the user to a dead control. Name the
+      // uninstall step that actually clears the way.
+      throw engineError(
+        `installed binary failed verification (${verified.reason}). `
+        + 'On the plugin page, use "Uninstall engine" first, then "Install engine" again.',
+      )
     }
     binary = info.file
     await fsp.mkdir(home, { recursive: true })
@@ -769,8 +834,23 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
 
     if (isHtml && upstream.ok) {
       let html = await upstream.text()
+      // Rewrite root-absolute attributes through the mount. Bare relative
+      // paths (`./x`, `x.js`) are left alone: the injected <base> already
+      // resolves them against the mount, and rewriting them here would
+      // double-prefix anything the base tag handles correctly.
       html = html.replace(/\b(src|href|action|poster)=(\")(\/(?!\/))/gi, `$1=$2${UI_MOUNT}$3`)
         .replace(/\b(src|href|action|poster)=(')(\/(?!\/))/gi, `$1=$2${UI_MOUNT}$3`)
+      // `srcset` carries a comma-separated candidate list, which the
+      // attribute rewrites above never see; rewrite each candidate's leading
+      // slash so responsive images resolve through the mount too.
+      html = html.replace(/\bsrcset=(["'])([^"']*)\1/gi, (match, quote, value) => {
+        const rewritten = value.split(',').map((candidate) => {
+          const trimmed = candidate.trim()
+          if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) return candidate
+          return ` ${UI_MOUNT}${trimmed}`
+        }).join(',')
+        return `srcset=${quote}${rewritten}${quote}`
+      })
       const injection = `<base href="${UI_MOUNT}/"><script>${browserBridge(UI_MOUNT)}</script>`
       html = /<head\b[^>]*>/i.test(html)
         ? html.replace(/<head\b[^>]*>/i, (m) => m + injection)
@@ -829,23 +909,13 @@ const rewrite = value => {
   if (url.pathname === '/' || url.pathname === '/index.html') return prefix + '/';
   return value;
 };
-const report = (kind, detail, res) => {
-  const send = body => { try { origFetch.call(window, '/__dsh_magpie_diag', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({ kind, detail: body || detail, href: location.href }) }); } catch {} };
-  if (res && typeof res.clone === 'function' && res.body) { try { res.clone().text().then(send, () => send()); } catch { send(); } } else send();
-};
 const origFetch = window.fetch;
 window.fetch = function(input, init) {
-  const shown = typeof input === 'string' ? input : (input instanceof Request ? input.url : String(input));
-  let out;
   try {
     if (typeof input === 'string') input = rewrite(input);
     else if (input instanceof Request) { const u = rewrite(input.url); if (u !== input.url) input = new Request(new URL(u, location.href), input); }
-    out = origFetch.call(this, input, init);
-  } catch (e) { report('throw', shown + ' :: ' + (e && e.message)); throw e; }
-  if (out && typeof out.then === 'function') {
-    out.then(r => { if (!r.ok) report('http ' + r.status, shown, r); }, e => report('reject', shown + ' :: ' + (e && e.message)));
-  }
-  return out;
+  } catch { /* fall through with the original input */ }
+  return origFetch.call(this, input, init);
 };
 try { const XO = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function(m, u, ...r) { return XO.call(this, m, rewrite(u), ...r); }; } catch {}
 for (const name of ['EventSource', 'WebSocket']) {

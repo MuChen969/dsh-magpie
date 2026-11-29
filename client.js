@@ -240,13 +240,11 @@ window.__ModuleLoader__.load({
 
       function openInstallPage() {
         // Preferred: DSH's own navigation service opens this bundle's detail
-        // page (the install card lives there) in a single step.
-        if (typeof navigateToBundle === 'function') {
-          try {
-            navigateToBundle(BUNDLE_NAME)
-            setNavHint(null)
-            return
-          } catch { /* fall back to DOM navigation below */ }
+        // page (the install card lives there) in a single step. It is read
+        // optionally, so this returns false when the service is unavailable.
+        if (typeof navigateToBundle === 'function' && navigateToBundle(BUNDLE_NAME)) {
+          setNavHint(null)
+          return
         }
         // Fallback for builds where the reflection service is unavailable:
         // open the Plugins panel, then locate this bundle's entry.
@@ -346,9 +344,12 @@ window.__ModuleLoader__.load({
               title: 'Magpie 模型工作台',
               // Keep same-origin (the proxy injects auth and the UI needs its
               // own API calls) but block the iframe from navigating the top
-              // frame or spawning popups/top-level windows. Scripts/forms are
-              // required for the official UI to work.
-              sandbox: 'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads allow-popups-to-escape-sandbox',
+              // frame or opening popups. `allow-popups-to-escape-sandbox` is
+              // deliberately NOT set: it would let the embedded GUI spawn a
+              // window outside the sandbox, which is exactly what the note
+              // above promises to prevent. Scripts/forms are required for the
+              // official UI to work.
+              sandbox: 'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads',
               style: { flex: 1, width: '100%', border: 0, background: 'var(--dsw-alias-bg-base)' },
               allow: 'clipboard-read; clipboard-write; fullscreen',
             })
@@ -881,11 +882,24 @@ window.__ModuleLoader__.load({
       inject: ['slots'],
       apply(ctx) {
         // DSH exposes an official navigation service from the Plugins panel.
-        // Bind to it so "前往安装" can open this bundle's detail page directly.
-        ctx.inject(['pluginNavigation'], (scope) => {
-          navigateToBundle = (name) => scope.pluginNavigation.openBundle(name)
-          return () => { navigateToBundle = null }
-        })
+        // It is provided only while that panel is mounted AND the current peer
+        // may call `pluginManager/listBundles`, so declaring it in `inject`
+        // would keep this plugin pending on a page without access. Read it
+        // optionally at call time instead; `openInstallPage` already falls
+        // back to DOM navigation when it is absent.
+        const readNavigation = () => {
+          try {
+            return ctx.get('pluginNavigation') ?? null
+          } catch {
+            return null
+          }
+        }
+        navigateToBundle = (name) => {
+          const navigation = readNavigation()
+          if (!navigation || typeof navigation.openBundle !== 'function') return false
+          navigation.openBundle(name)
+          return true
+        }
         // Left sidebar entry.
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register(
