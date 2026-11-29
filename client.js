@@ -344,6 +344,11 @@ window.__ModuleLoader__.load({
           ? h('iframe', {
               src: url,
               title: 'Magpie 模型工作台',
+              // Keep same-origin (the proxy injects auth and the UI needs its
+              // own API calls) but block the iframe from navigating the top
+              // frame or spawning popups/top-level windows. Scripts/forms are
+              // required for the official UI to work.
+              sandbox: 'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads allow-popups-to-escape-sandbox',
               style: { flex: 1, width: '100%', border: 0, background: 'var(--dsw-alias-bg-base)' },
               allow: 'clipboard-read; clipboard-write; fullscreen',
             })

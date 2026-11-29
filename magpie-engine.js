@@ -26,22 +26,46 @@ import http from 'node:http'
 
 const RELEASES_API = 'https://api.github.com/repos/yetone/magpie-releases/releases/latest'
 export const UI_MOUNT = '/api/dsh-magpie/ui'
+/** Bound on a proxied request body (mirrors the host readBody limit). */
+const MAX_PROXY_BODY_BYTES = 1024 * 1024
 
 /** Default: no mirror. Official URLs are used as-is. */
 export const DEFAULT_MIRROR = ''
 
 /**
  * Normalize a user-supplied mirror prefix. Accepts an empty string (official),
- * a host like `gh-proxy.com`, or a full URL prefix like `https://gh-proxy.com/`.
- * Returns a normalized prefix ending with `/`, or `''`.
+ * a host like `gh-proxy.com`, or a full `https://` URL prefix like
+ * `https://gh-proxy.com/`. Returns a normalized prefix ending with `/`, or `''`.
+ *
+ * Security: only TLS URLs with a real DNS hostname are accepted. Plain HTTP,
+ * IP literals (IPv4/IPv6) and the loopback/link-local/private ranges are
+ * rejected so a configured mirror cannot turn the Host download into an SSRF
+ * probe of internal services (the mirror is only meant to accelerate a public
+ * GitHub download).
  */
 export function normalizeMirror(input) {
   if (input == null) return ''
   let s = String(input).trim()
   if (!s) return ''
-  if (!/^https?:\/\//i.test(s)) s = `https://${s}`
-  if (!s.endsWith('/')) s += '/'
-  return s
+  try {
+    if (/^https?:\/\//i.test(s)) {
+      const u = new URL(s)
+      if (u.protocol !== 'https:') return ''
+      s = `${u.protocol}//${u.host}${u.pathname === '/' ? '/' : u.pathname.replace(/\/+$/, '') + '/'}`
+    } else {
+      s = `https://${s}`
+      if (!s.endsWith('/')) s += '/'
+    }
+    const u = new URL(s)
+    const host = u.hostname.toLowerCase()
+    const isIpv4 = /^\d+(\.\d+){3}$/.test(host)
+    const isIpv6 = host.startsWith('[') || host.includes(':')
+    if (u.protocol !== 'https:' || isIpv4 || isIpv6) return ''
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return ''
+    return s
+  } catch {
+    return ''
+  }
 }
 
 /** Route a GitHub URL through the user's mirror prefix, if configured. */
@@ -62,6 +86,11 @@ function targetKey() {
 
 function assetName() {
   const { platform, arch } = targetKey()
+  // macOS GUI releases ship only as .dmg/.zip bundles (no bare executable).
+  // The CLI build ships a bare `magpie-cli-darwin-<arch>` which still supports
+  // `magpie web` with the embedded Web UI and /api/settings, so it is the
+  // drop-in choice here. Windows/Linux keep the plain GUI asset names.
+  if (platform === 'darwin') return `magpie-cli-darwin-${arch}`
   return `magpie-${platform}-${arch}${platform === 'windows' ? '.exe' : ''}`
 }
 
@@ -114,7 +143,9 @@ async function downloadToFile(url, dest, mirror, { timeout = 180000, onProgress 
       received = buffer.length
       if (onProgress) onProgress({ received, total: received })
     }
-    await fsp.writeFile(dest, Buffer.concat(chunks))
+    // `wx` = exclusive create: fail rather than follow/overwrite a pre-planted
+    // symlink or file at a predictable path.
+    await fsp.writeFile(dest, Buffer.concat(chunks), { flag: 'wx' })
     return received
   } finally {
     clearTimeout(timer)
@@ -191,7 +222,10 @@ async function ensureOfficialBinary(binDir, mirror, logger, onProgress) {
 
   logger?.info?.(`[magpie-engine] downloading official ${name} (${tag})`)
   await fsp.mkdir(binDir, { recursive: true })
-  const tmp = `${dest}.download`
+  // Random, unpredictable temp name so a local attacker cannot pre-plant a
+  // file/symlink that the download would overwrite or that could be swapped
+  // between hash verification and rename.
+  const tmp = path.join(binDir, `.${name}.${randomBytes(12).toString('hex')}.download`)
   try {
     await downloadToFile(asset.browser_download_url, tmp, mirror, { onProgress })
     const actual = await sha256File(tmp)
@@ -199,10 +233,15 @@ async function ensureOfficialBinary(binDir, mirror, logger, onProgress) {
       throw engineError(`official SHA-256 mismatch for ${name}: got ${actual}, expected ${expected}`)
     }
     await fsp.rename(tmp, dest)
+    // Re-verify the final destination: closes the verify/rename TOCTOU window.
+    const installed = await sha256File(dest)
+    if (installed !== expected) {
+      throw engineError(`installed binary changed after verification for ${name}: got ${installed}, expected ${expected}`)
+    }
     if (process.platform !== 'win32') await fsp.chmod(dest, 0o755)
-    await writeBinaryVersion(dest, tag, actual)
-    logger?.info?.(`[magpie-engine] official ${name} verified (sha256 ${actual.slice(0, 16)}…)`)
-    return { binary: dest, tag, sha256: actual, downloaded: true }
+    await writeBinaryVersion(dest, tag, installed)
+    logger?.info?.(`[magpie-engine] official ${name} verified (sha256 ${installed.slice(0, 16)}…)`)
+    return { binary: dest, tag, sha256: installed, downloaded: true }
   } catch (error) {
     await fsp.rm(tmp, { force: true }).catch(() => {})
     throw error
@@ -223,13 +262,39 @@ async function writeBinaryVersion(binary, tag, sha256) {
   }
 }
 
-/** Read the persisted release tag for an already-installed binary. */
-function readBinaryVersion(binary) {
+/** Read the persisted version/sha256 metadata for an already-installed binary. */
+function readBinaryVersionInfo(binary) {
   try {
     const parsed = JSON.parse(readFileSync(versionFileFor(binary), 'utf8'))
-    return typeof parsed?.tag === 'string' ? parsed.tag : null
+    return {
+      tag: typeof parsed?.tag === 'string' ? parsed.tag : null,
+      sha256: typeof parsed?.sha256 === 'string' ? parsed.sha256 : null,
+    }
   } catch {
-    return null
+    return { tag: null, sha256: null }
+  }
+}
+
+/** Read the persisted release tag for an already-installed binary. */
+function readBinaryVersion(binary) {
+  return readBinaryVersionInfo(binary).tag
+}
+
+/**
+ * Verify an installed binary against the SHA-256 recorded at install time.
+ * This is a local tamper check (not a fresh download): if anything replaced the
+ * file after installation, refuse to execute it. A missing sidecar is treated
+ * as "cannot verify" and reported, so callers can decide their policy.
+ */
+async function verifyInstalledBinary(binary) {
+  const expected = readBinaryVersionInfo(binary).sha256
+  if (!expected) return { ok: false, reason: 'no recorded SHA-256 sidecar' }
+  try {
+    const actual = await sha256File(binary)
+    if (actual !== expected) return { ok: false, reason: `SHA-256 mismatch: got ${actual}, expected ${expected}` }
+    return { ok: true }
+  } catch (error) {
+    return { ok: false, reason: String(error?.message ?? error) }
   }
 }
 
@@ -378,13 +443,18 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     // Kill the whole process tree with taskkill /T /F, then wait until the PID
     // is really gone before the engine is considered stopped.
     if (process.platform === 'win32' && pid) {
-      try {
-        const { execFile } = await import('node:child_process')
-        await new Promise((resolve) => {
-          execFile('taskkill', ['/PID', String(pid), '/T', '/F'],
-            { timeout: 5000, windowsHide: true }, () => resolve())
-        })
-      } catch { /* fall through */ }
+      // Do not taskkill an PID the child has already exited: the OS may have
+      // recycled it for an unrelated process, and /T /F would kill that too.
+      const alreadyGone = target.exitCode !== null || target.signalCode !== null || !pidAlive(pid)
+      if (!alreadyGone) {
+        try {
+          const { execFile } = await import('node:child_process')
+          await new Promise((resolve) => {
+            execFile('taskkill', ['/PID', String(pid), '/T', '/F'],
+              { timeout: 5000, windowsHide: true }, () => resolve())
+          })
+        } catch { /* fall through */ }
+      }
       // Poll until the process no longer exists. A surviving process keeps
       // file handles on the data directory; report it instead of letting a
       // later rm() fail with a confusing EBUSY/EPERM error.
@@ -456,13 +526,29 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     if (!info.exists) {
       throw engineError('Magpie binary is not installed. Use the install button on the plugin page first.')
     }
+    // Refuse to execute a binary that changed after installation. Guards
+    // against tampering in the managed bin directory between install and boot.
+    const verified = await verifyInstalledBinary(info.file)
+    if (!verified.ok) {
+      throw engineError(`installed binary failed verification (${verified.reason}). Reinstall the engine from the plugin page.`)
+    }
     binary = info.file
     await fsp.mkdir(home, { recursive: true })
 
-    // Prepare the isolated environment once. Only the port/key values change
-    // between boot attempts.
-    const env = { ...process.env }
-    for (const key of Object.keys(env)) if (key.toUpperCase().startsWith('MAGPIE_')) delete env[key]
+    // Prepare a MINIMAL environment. We must not inherit process.env wholesale:
+    // the spawned binary is a downloaded third-party executable, and DSH's
+    // environment can hold API keys, tokens and cloud credentials. Only a
+    // platform-essential allowlist is passed through; everything else is
+    // rebuilt below. Only the port/key values change between boot attempts.
+    const PASS_THROUGH = new Set([
+      'PATH', 'PATHEXT', 'SystemRoot', 'SystemDrive', 'WINDIR', 'TEMP', 'TMP',
+      'COMSPEC', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS',
+      'LANG', 'LC_ALL', 'LANGUAGE', 'TMPDIR',
+    ])
+    const env = {}
+    for (const key of Object.keys(process.env)) {
+      if (PASS_THROUGH.has(key) || PASS_THROUGH.has(key.toUpperCase())) env[key] = process.env[key]
+    }
     // Give the embedded instance its own agent home so it never rewrites the
     // real agents' configuration on this machine.
     const agentHome = path.join(home, 'agent-home')
@@ -636,7 +722,15 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     let body
     if (!['GET', 'HEAD'].includes(req.method)) {
       const chunks = []
-      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      let size = 0
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        size += buf.length
+        if (size > MAX_PROXY_BODY_BYTES) {
+          throw engineError(`request body too large (limit ${MAX_PROXY_BODY_BYTES} bytes)`)
+        }
+        chunks.push(buf)
+      }
       body = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0)
       headers['content-length'] = String(body.length)
     }
@@ -666,6 +760,9 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     const isHtml = /\btext\/html\b/i.test(contentType) && !['HEAD'].includes(req.method)
 
     for (const [key, value] of upstream.headers) {
+      // The upstream CSP is dropped because the HTML is rewritten and our
+      // bridge script is injected; a replacement CSP is set below. Passing the
+      // original through would block the injected bridge.
       if (['connection', 'transfer-encoding', 'content-length', 'location', 'set-cookie', 'content-security-policy'].includes(key)) continue
       res.setHeader(key, value)
     }
@@ -678,6 +775,16 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
       html = /<head\b[^>]*>/i.test(html)
         ? html.replace(/<head\b[^>]*>/i, (m) => m + injection)
         : injection + html
+      // The GUI is a third-party app served from the DSH origin. We strip the
+      // upstream CSP during rewriting, so install a replacement. Inline scripts
+      // remain permitted ('unsafe-inline') because the official UI relies on
+      // them and we cannot verify every bundle build here; removing them would
+      // risk breaking the workbench. We still add the high-value, low-breakage
+      // restrictions: no plugins/objects, no base-tag hijacking, no framing by
+      // other sites, and forms may only post back to the DSH origin.
+      res.setHeader('content-security-policy',
+        `default-src 'self' 'unsafe-inline' data: blob: https: http:; ` +
+        `object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'`)
       res.end(html)
       return
     }

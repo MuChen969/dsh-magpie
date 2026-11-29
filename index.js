@@ -108,7 +108,7 @@ async function migrateLegacyData(logger) {
   }
 }
 
-export const inject = ['webServer', 'settings', 'credentials']
+export const inject = ['webServer', 'settings', 'credentials', 'pluginManager']
 
 /** DSH selector levels accepted as reasoningEfforts keys by llm-pi-ai. */
 const DSH_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
@@ -120,9 +120,12 @@ function toDshModel(m) {
     const n = Number(value)
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
   }
+  // Normalize the label to a string: a gateway returning an object/array here
+  // would otherwise crash DSH's model picker at render time.
+  const label = [m.magpie_label, m.display_name, m.name].find((v) => typeof v === 'string' && v)
   const model = {
     id: m.id,
-    name: m.magpie_label || m.display_name || m.name || m.id,
+    name: label || m.id,
     contextWindow: positive(m.context_window ?? m.context_length ?? m.max_input_tokens) || 1000000,
     maxTokens: positive(m.max_output_tokens) || 128000,
   }
@@ -195,20 +198,38 @@ export function apply(ctx) {
   const disposers = []
 
   // ---- Official-uninstall driven cleanup -----------------------------------
-  // DSH's plugin manager exposes two official events (see @deepseek-ai/
-  // dsh-plugin-manager). We use them to tell a genuine bundle uninstall apart
-  // from an update (which internally also removes the bundle) and from a plain
-  // disable / HMR reload / shutdown. State lives in this activation's closure;
-  // listeners live on the root context so they survive our own disposal long
-  // enough to observe the settled event, which arrives AFTER pnpm remove.
+  // A genuine bundle uninstall is a `remove` operation that settles as
+  // `applied` and is NOT followed by a reinstall. An update performs the same
+  // internal remove, then immediately installs the new version. We deliberately
+  // do NOT rely on `plugin-manager/update-state`: its emission depends on an
+  // optional `requestId`, so a programmatic update without one emits NO
+  // update-state at all (verified in @deepseek-ai/dsh-plugin-manager source:
+  // `if (requestId !== undefined) emit('plugin-manager/update-state', ...)`).
+  // Instead: after a remove settles we wait briefly, cancel on any following
+  // install, and finally confirm with listBundles() that the bundle is really
+  // gone before performing the destructive purge.
   const eventHost = ctx.root ?? ctx
+  const pluginManager = ctx.pluginManager ?? eventHost.pluginManager
   let removeStarted = false
-  let updateRemoving = false
   let purgeDone = false
+  let purgeTimer = null
 
   function disposeUninstallEvents() {
-    try { disposeUpdateState?.() } catch { /* best effort */ }
     try { disposeOperation?.() } catch { /* best effort */ }
+    if (purgeTimer) { clearTimeout(purgeTimer); purgeTimer = null }
+  }
+
+  // Final safety gate: never delete user data unless the manager confirms the
+  // bundle is no longer installed. Fail closed on any uncertainty.
+  async function bundleStillInstalled() {
+    try {
+      const bundles = await pluginManager?.listBundles?.()
+      if (!Array.isArray(bundles)) return true
+      const self = bundles.find((b) => b && b.name === BUNDLE_PACKAGE)
+      return Boolean(self && self.installed)
+    } catch {
+      return true
+    }
   }
 
   // Remove every artifact this plugin created: the engine binary + private
@@ -247,52 +268,62 @@ export function apply(ctx) {
     }
   }
 
-  const disposeUpdateState = eventHost.on('plugin-manager/update-state', (progress) => {
-    // Only an update announces step='removing' before it removes this bundle.
-    if (progress && progress.step === 'removing') updateRemoving = true
-  })
-
   const disposeOperation = eventHost.on('plugin-manager/operation', (op) => {
     if (!op || typeof op !== 'object') return
     const reason = op.reason
     const stage = op.stage
-    // An install/re-enable supersedes any pending removal (update restore path).
+    const target = String(op.target ?? '')
+
+    // Any install / re-enable supersedes a pending purge. During an update the
+    // manager removes this bundle and then immediately installs the new one;
+    // that install arrives after the remove's settled event, which is exactly
+    // why we defer the purge and watch for it here.
     if (reason === 'install' || stage === 'enable') {
       removeStarted = false
-      updateRemoving = false
+      if (purgeTimer) { clearTimeout(purgeTimer); purgeTimer = null }
       return
     }
+
     if (reason !== 'remove' || stage !== 'remove') return
-    const target = String(op.target ?? '')
     // The manager reports the bare package name for a remove; tolerate an
     // empty/null target while a removal for this bundle is already pending.
     if (target !== BUNDLE_PACKAGE && !(target === '' && removeStarted)) return
+
     if (op.phase === 'started') {
       removeStarted = true
       return
     }
     if (op.phase === 'unknown') {
       removeStarted = false
-      updateRemoving = false
+      if (purgeTimer) { clearTimeout(purgeTimer); purgeTimer = null }
       return
     }
     if (op.phase !== 'settled') return
     if (op.application === 'failed' || op.application === 'cancelled') {
       removeStarted = false
-      updateRemoving = false
+      if (purgeTimer) { clearTimeout(purgeTimer); purgeTimer = null }
       return
     }
-    const genuine = removeStarted && !updateRemoving && op.application === 'applied'
+
+    const applied = removeStarted && op.application === 'applied'
     removeStarted = false
-    updateRemoving = false
-    if (!genuine || purgeDone) {
-      // Update / unrelated remove — no data purge; drop our root listeners.
-      disposeUninstallEvents()
-      return
-    }
-    purgeDone = true
-    disposeUninstallEvents()
-    void purgeAll()
+    if (!applied || purgeDone || purgeTimer) return
+
+    // Defer so an update's immediate reinstall can cancel the purge. Even if
+    // that install event is missed, the listBundles() gate below is authoritative.
+    purgeTimer = setTimeout(() => {
+      purgeTimer = null
+      void (async () => {
+        if (purgeDone) return
+        if (await bundleStillInstalled()) {
+          ctx.logger?.info?.('[dsh-magpie] remove settled but bundle is still installed (update path); keeping data')
+          return
+        }
+        purgeDone = true
+        disposeUninstallEvents()
+        await purgeAll()
+      })()
+    }, 1500)
   })
 
   // Bumped by install and reset so a long async operation (GUI proxy) can
@@ -328,33 +359,31 @@ export function apply(ctx) {
       sendJson(res, 403, { ok: false, error: 'forbidden' })
       return false
     }
-    // CSRF defence for state-changing methods. Browsers attach Origin on
-    // cross-site POST/PUT/...; a malicious page must not be able to drive
-    // /install, /start, etc. Requests without an Origin header
-    // (curl, CLI tools) are not browser-CSRF-capable and pass.
-    const method = String(req.method || 'GET').toUpperCase()
-    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-      // Sec-Fetch-Site is set by the browser and cannot be forged by page JS.
-      // Reject explicit cross-site requests even without an Origin header.
-      const site = req.headers['sec-fetch-site']
-      if (site && site !== 'same-origin' && site !== 'none') {
-        sendJson(res, 403, { ok: false, error: 'forbidden site' })
+    // CSRF defence. This check applies to EVERY method, not only state-changing
+    // ones: `GET /gui` and `GET /ui/*` have side effects (they start the
+    // downloaded engine and can trigger a settings/credential sync), so a
+    // cross-site <img>/fetch(no-cors) must not be able to drive them.
+    // Browsers attach Sec-Fetch-Site/Origin on cross-site requests; a
+    // malicious page cannot forge these headers. Requests without either
+    // header (curl, CLI tools) are not browser-CSRF-capable and pass.
+    const site = req.headers['sec-fetch-site']
+    if (site && site !== 'same-origin' && site !== 'none') {
+      sendJson(res, 403, { ok: false, error: 'forbidden site' })
+      return false
+    }
+    const origin = req.headers.origin
+    if (origin) {
+      let originOrigin = null
+      try { originOrigin = new URL(origin).origin } catch { /* malformed */ }
+      // A genuine same-origin request's Origin always equals scheme://Host.
+      // Accept both http and https variants of this Host, plus the DSH-
+      // advertised origin when available.
+      const sameOrigin = originOrigin === `http://${host}` || originOrigin === `https://${host}`
+      const advertisedOrigin = dshOrigin()
+      const advertised = advertisedOrigin && originOrigin === advertisedOrigin
+      if (!originOrigin || !(sameOrigin || advertised)) {
+        sendJson(res, 403, { ok: false, error: 'forbidden origin' })
         return false
-      }
-      const origin = req.headers.origin
-      if (origin) {
-        let originOrigin = null
-        try { originOrigin = new URL(origin).origin } catch { /* malformed */ }
-        // A genuine same-origin request's Origin always equals scheme://Host.
-        // Accept both http and https variants of this Host, plus the DSH-
-        // advertised origin when available.
-        const sameOrigin = originOrigin === `http://${host}` || originOrigin === `https://${host}`
-        const advertisedOrigin = dshOrigin()
-        const advertised = advertisedOrigin && originOrigin === advertisedOrigin
-        if (!originOrigin || !(sameOrigin || advertised)) {
-          sendJson(res, 403, { ok: false, error: 'forbidden origin' })
-          return false
-        }
       }
     }
     return true
@@ -510,15 +539,17 @@ export function apply(ctx) {
       // The built-in gateway needs no real key, but pi-ai's OpenAI client
       // insists on an apiKey for the route. Keep the referenced credential
       // populated with a harmless placeholder so DSH requests are admitted.
-      // `set` persists immediately and takes effect on the next request.
+      // IMPORTANT: only write when the credential is absent. An unconditional
+      // `set(..., 'magpie')` would destroy a real secret the user may have
+      // stored under MAGPIE_GATEWAY_KEY.
       if (providerPatch.apiKeyEnv) {
         try {
-          // Unconditionally (re)store the placeholder: `set` fires
-          // credentials/reference-updated so a stale runtime cache is
-          // refreshed even when the value on disk is already correct.
-          await ctx.credentials?.set?.(providerPatch.apiKeyEnv, 'magpie')
+          const existing = await ctx.credentials?.resolve?.(providerPatch.apiKeyEnv)
+          if (!existing) {
+            await ctx.credentials?.set?.(providerPatch.apiKeyEnv, 'magpie')
+          }
         } catch (error) {
-          ctx.logger?.warn?.(`[dsh-magpie] could not set gateway credential: ${String(error?.message ?? error)}`)
+          ctx.logger?.warn?.(`[dsh-magpie] could not ensure gateway credential: ${String(error?.message ?? error)}`)
         }
       }
       ctx.logger?.info?.(`[dsh-magpie] loaded ${mapped.length} models from ${url} (added ${added}, updated ${updated})`)
@@ -834,10 +865,11 @@ export function apply(ctx) {
     for (const disposer of disposers) disposer()
     void engine.stop()
     // The disposer runs during the remove phase, BEFORE the settled event is
-    // emitted. While a removal is pending we must keep the root listeners alive
-    // so the settled handler can still perform the purge. For every other
-    // teardown (disable / update / HMR / shutdown with no pending removal),
-    // drop them here to avoid leaking listeners on the root context.
-    if (!removeStarted) disposeUninstallEvents()
+    // emitted. While a removal is pending (or a deferred purge is scheduled)
+    // we must keep the root listener alive so the settled handler can still
+    // perform the purge. For every other teardown (disable / update / HMR /
+    // shutdown with no pending removal), drop it here to avoid leaking a
+    // listener on the root context.
+    if (!removeStarted && !purgeTimer) disposeUninstallEvents()
   }
 }
