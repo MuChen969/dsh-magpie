@@ -33,6 +33,13 @@ import {
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const DATA_DIR = join(DSH_HOME, 'dsh-magpie-engine')
 const LEGACY_DATA_DIR = join(DSH_HOME, 'magpie-shell-engine')
+// Credential reference the Magpie gateway profiles authenticate through.
+// DSH marks `apiKeyEnv` as a secret, so `settings.describe()` redacts it from
+// the descriptor's value/base/user views. A model sync that rebuilds a provider
+// from those views would silently drop this field and leave the route with no
+// credential at all ("No API key for provider: magpie"). Keep the reference as
+// a plugin-owned constant so writes always restore it.
+const MAGPIE_GATEWAY_CREDENTIAL = 'MAGPIE_GATEWAY_KEY'
 // Plugin settings live OUTSIDE the engine data directory so a reset (which
 // clears DATA_DIR/magpie) never destroys the user's mirror.
 const SETTINGS_FILE = join(DSH_HOME, 'dsh-magpie-settings.json')
@@ -467,9 +474,16 @@ export function apply(ctx) {
         // strict validator re-parses the full route, so route-level fields
         // (`api`, `baseURL`, `apiKeyEnv`, ...) must be present or models that
         // the installed catalog does not describe are rejected as "needs an
-        // api". Reusing the descriptor's value keeps every such field intact.
+        // api". Reusing the descriptor's value keeps the ordinary fields, but
+        // NOT `apiKeyEnv`: DSH marks it a secret and redacts it from every
+        // descriptor view, so it must be restored explicitly. Otherwise the
+        // route loses its credential and pi-ai reports
+        // "No API key for provider: magpie" on the next request.
         const providerPatch = { ...(currentProvider || {}), models }
         if (!providerPatch.api) providerPatch.api = 'openai-completions'
+        // Restore the credential reference from the plugin-owned constant;
+        // never trust the redacted descriptor to carry it.
+        providerPatch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
         // DSH must call these models through the same built-in gateway we
         // discovered them from, not the desktop Magpie on 3425.
         providerPatch.baseURL = `${base.replace(/\/+$/, '')}/v1`
