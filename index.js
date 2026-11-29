@@ -101,7 +101,46 @@ async function migrateLegacyData(logger) {
   }
 }
 
-export const inject = ['webServer']
+export const inject = ['webServer', 'settings', 'credentials']
+
+/** DSH selector levels accepted as reasoningEfforts keys by llm-pi-ai. */
+const DSH_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+/** Turn one Magpie `/v1/models` entry into a DSH llm-pi-ai model profile. */
+function toDshModel(m) {
+  if (!m || typeof m.id !== 'string' || !m.id) return null
+  const positive = (value) => {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+  }
+  const model = {
+    id: m.id,
+    name: m.magpie_label || m.display_name || m.name || m.id,
+    contextWindow: positive(m.context_window ?? m.context_length ?? m.max_input_tokens) || 1000000,
+    maxTokens: positive(m.max_output_tokens) || 128000,
+  }
+  const input = Array.isArray(m.modalities?.input)
+    ? m.modalities.input.filter((v) => v === 'text' || v === 'image')
+    : []
+  if (input.length) model.input = input
+  const efforts = {}
+  if (Array.isArray(m.reasoning_levels)) {
+    for (const level of m.reasoning_levels) {
+      if (level === 'ultra') continue // DSH has no matching selector level
+      const key = level === 'none' ? 'off' : level
+      if (typeof key === 'string' && DSH_THINKING_LEVELS.has(key)) efforts[key] = level
+    }
+  }
+  if (Object.keys(efforts).length) model.reasoningEfforts = efforts
+  return model
+}
+
+/** Resolve a Magpie OpenAI-compatible base URL to its models endpoint. */
+function modelsUrlFromBase(base) {
+  let value = typeof base === 'string' ? base.trim().replace(/\/+$/, '') : ''
+  if (!value) value = 'http://127.0.0.1:3425/v1'
+  return /\/v1$/i.test(value) ? `${value}/models` : `${value}/v1/models`
+}
 
 export function apply(ctx) {
   // Migration must finish before any engine work.
@@ -367,6 +406,107 @@ export function apply(ctx) {
   }
 
   // ---- Install / settings / detection routes ------------------------------
+
+  // ---- Model sync: Magpie gateway -> DSH llm-pi-ai provider ----------------
+  // Explicit, user-triggered only. Nothing here runs on activation, engine
+  // start, or a timer: the Client calls this route from the "加载模型" button.
+  registerRoute({
+    kind: 'exact',
+    path: '/api/dsh-magpie/load-models',
+    handler: async (req, res) => {
+      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
+      if (!admit(req, res)) return
+      try {
+        const descriptor = (ctx.settings?.describe?.() ?? [])
+          .find((row) => row && row.ns === 'llm-pi-ai')
+
+        // Source is ALWAYS the plugin's OWN embedded engine - never the desktop
+        // Magpie. The built-in engine runs on its private, isolated data dir
+        // and a random loopback port, so the two instances never conflict. We
+        // also write that gateway URL into the route's baseURL so DSH calls
+        // these models through the built-in engine too, keeping the model
+        // list and the calling endpoint consistent.
+        const live = engine.status()
+        if (live.state !== 'ready' || !live.gatewayUrl) {
+          throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
+        }
+        const currentProvider = descriptor?.value?.providers?.magpie
+        const base = live.gatewayUrl
+        const url = modelsUrlFromBase(base)
+        const response = await fetch(url, {
+          headers: { accept: 'application/json' },
+          signal: AbortSignal.timeout(15000),
+        })
+        if (!response.ok) throw new Error(`模型列表请求失败：HTTP ${response.status} (${url})`)
+        const payload = await response.json()
+        const data = Array.isArray(payload?.data) ? payload.data : []
+        const mapped = data.map(toDshModel).filter(Boolean)
+        if (mapped.length === 0) throw new Error('Magpie 网关未返回任何可用模型')
+
+        // Merge with the existing catalog: add missing ids, refresh metadata
+        // of ids already present, and keep every unrelated model untouched.
+        const existing = Array.isArray(currentProvider?.models) ? currentProvider.models : []
+        const byId = new Map()
+        for (const model of existing) {
+          if (model && typeof model.id === 'string') byId.set(model.id, model)
+        }
+        let added = 0
+        let updated = 0
+        for (const model of mapped) {
+          if (byId.has(model.id)) {
+            updated++
+            byId.set(model.id, { ...byId.get(model.id), ...model })
+          } else {
+            added++
+            byId.set(model.id, model)
+          }
+        }
+        const models = [...byId.values()]
+
+        // Write back the WHOLE provider profile, not just `models`. DSH's
+        // strict validator re-parses the full route, so route-level fields
+        // (`api`, `baseURL`, `apiKeyEnv`, ...) must be present or models that
+        // the installed catalog does not describe are rejected as "needs an
+        // api". Reusing the descriptor's value keeps every such field intact.
+        const providerPatch = { ...(currentProvider || {}), models }
+        if (!providerPatch.api) providerPatch.api = 'openai-completions'
+        // DSH must call these models through the same built-in gateway we
+        // discovered them from, not the desktop Magpie on 3425.
+        providerPatch.baseURL = `${base.replace(/\/+$/, '')}/v1`
+        await ctx.settings.update(
+          'llm-pi-ai',
+          { providers: { magpie: providerPatch } },
+          descriptor?.revision,
+        )
+
+        // The built-in gateway needs no real key, but pi-ai's OpenAI client
+        // insists on an apiKey for the route. Keep the referenced credential
+        // populated with a harmless placeholder so DSH requests are admitted.
+        // `set` persists immediately and takes effect on the next request.
+        if (providerPatch.apiKeyEnv) {
+          try {
+            // Unconditionally (re)store the placeholder: `set` fires
+            // credentials/reference-updated so a stale runtime cache is
+            // refreshed even when the value on disk is already correct.
+            await ctx.credentials?.set?.(providerPatch.apiKeyEnv, 'magpie')
+          } catch (error) {
+            ctx.logger?.warn?.(`[dsh-magpie] could not set gateway credential: ${String(error?.message ?? error)}`)
+          }
+        }
+        ctx.logger?.info?.(`[dsh-magpie] loaded ${mapped.length} models from ${url} (added ${added}, updated ${updated})`)
+        sendJson(res, 200, {
+          ok: true,
+          source: base,
+          fetched: mapped.length,
+          added,
+          updated,
+          total: models.length,
+        })
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+      }
+    },
+  })
 
   registerRoute({
     kind: 'exact',

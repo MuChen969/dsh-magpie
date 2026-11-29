@@ -173,6 +173,34 @@ window.__ModuleLoader__.load({
       const [navHint, setNavHint] = React.useState(null)
       const [state, setState] = React.useState('checking') // checking | need-install | starting | ready
       const navTimers = React.useRef([])
+      const [modelsSync, setModelsSync] = React.useState(null) // null | { busy, result, error }
+      const modelsToastTimer = React.useRef(null)
+
+      function notifyModels(result) {
+        setModelsSync(result)
+        if (modelsToastTimer.current) clearTimeout(modelsToastTimer.current)
+        modelsToastTimer.current = setTimeout(() => setModelsSync(null), result.error ? 6000 : 3500)
+      }
+      React.useEffect(() => () => {
+        if (modelsToastTimer.current) clearTimeout(modelsToastTimer.current)
+      }, [])
+
+      // Explicit, manual model sync. Never invoked from any effect or timer.
+      async function onLoadModels() {
+        if (modelsSync?.busy) return
+        setModelsSync({ busy: true, result: null, error: null })
+        try {
+          const data = await apiPost('/load-models', {})
+          if (!data.ok) throw new Error(data.error || '模型同步失败')
+          notifyModels({
+            busy: false,
+            result: `已从内置引擎同步 ${data.fetched} 个模型（新增 ${data.added}，更新 ${data.updated}）`,
+            error: null,
+          })
+        } catch (err) {
+          notifyModels({ busy: false, result: null, error: `加载模型失败：${err?.message ?? err}` })
+        }
+      }
 
       React.useEffect(() => () => {
         navTimers.current.forEach(clearInterval)
@@ -280,13 +308,29 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'dsh-magpie-workbench' },
         h(Styles),
-        // 面板工具栏
+        // 面板工具栏：左侧「加载模型」手动同步，右侧「插件详情」
         h('div', { className: 'dsh-magpie-toolbar' },
+          h('button', {
+            className: btnClass('ghost', 'sm'),
+            style: { marginRight: 'auto' },
+            title: '从内置 Magpie 引擎读取模型列表并同步到 DSH（仅点击时同步）',
+            disabled: Boolean(modelsSync?.busy),
+            onClick: onLoadModels,
+          }, modelsSync?.busy
+            ? h('span', {}, h(Spinner, { small: true }), '加载中')
+            : '加载模型'),
           h('button', {
             className: btnClass('ghost', 'sm'),
             onClick: openInstallPage,
           }, '插件详情'),
         ),
+        modelsSync && !modelsSync.busy
+          ? h('div', {
+              role: 'status',
+              className: 'dsh-magpie-toast',
+              'data-kind': modelsSync.error ? 'error' : 'success',
+            }, modelsSync.error || modelsSync.result)
+          : null,
         error ? h('div', { className: 'dsh-magpie-notice dsh-magpie-notice--banner', 'data-tone': 'error', role: 'alert' }, error) : null,
         navHint
           ? h('div', {
@@ -793,7 +837,7 @@ window.__ModuleLoader__.load({
             className: btnClass('primary', 'md'),
             style: dim('install'), disabled: Boolean(busy) || installing || installed, onClick: onInstall,
             title: installed ? '引擎已安装，请先卸载引擎再安装' : undefined,
-          }, btnContent('install', installing ? '正在安装。' : '安装引擎')),
+          }, btnContent('install', installing ? '正在安装' : '安装引擎')),
           h('button', {
             className: btnClass('outline', 'md'),
             style: dim('engine'), disabled: Boolean(busy) || !installed, onClick: onToggleEngine,
