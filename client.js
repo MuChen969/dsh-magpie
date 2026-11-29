@@ -185,7 +185,8 @@ window.__ModuleLoader__.load({
         if (modelsToastTimer.current) clearTimeout(modelsToastTimer.current)
       }, [])
 
-      // Explicit, manual model sync. Never invoked from any effect or timer.
+      // Manual model sync (the engine also auto-syncs once on start; this is
+      // the on-demand re-sync button). Not invoked from any effect or timer.
       async function onLoadModels() {
         if (modelsSync?.busy) return
         setModelsSync({ busy: true, result: null, error: null })
@@ -313,7 +314,7 @@ window.__ModuleLoader__.load({
           h('button', {
             className: btnClass('ghost', 'sm'),
             style: { marginRight: 'auto' },
-            title: '从内置 Magpie 引擎读取模型列表并同步到 DSH（仅点击时同步）',
+            title: '从内置 Magpie 引擎读取模型列表并同步到 DSH（引擎启动时已自动同步一次，可随时手动重新同步）',
             disabled: Boolean(modelsSync?.busy),
             onClick: onLoadModels,
           }, modelsSync?.busy
