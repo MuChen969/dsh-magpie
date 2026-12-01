@@ -72,6 +72,10 @@ function sanitizeSettings(input) {
   const previous = source.previousMagpieProvider
   if (previous && typeof previous === 'object' && !Array.isArray(previous)) {
     next.previousMagpieProvider = previous
+  } else if (previous === null) {
+    // An explicit null is the upgrade path dropping a stale snapshot that
+    // actually held one of this plugin's own routes.
+    next.previousMagpieProvider = null
   }
   // The exact baseURL this plugin last wrote. Uninstall compares against it to
   // prove the route is still the one the plugin created before touching it.
@@ -660,8 +664,28 @@ export function apply(ctx) {
       // of leaving a provider that points at a dead loopback port. The exact
       // URL written is recorded too, so uninstall can prove ownership instead
       // of guessing from the URL's shape (a desktop Magpie also uses loopback).
+      //
+      // Do NOT snapshot a route this plugin (or a previous version of it)
+      // already wrote: on upgrade the live route carries the plugin's own
+      // constant key and a loopback baseURL. Restoring that on uninstall would
+      // recreate a dead route. Only a route with independent settings is a
+      // genuine user profile worth preserving.
       const nextSettings = {}
-      if (hasProvider && !settings.previousMagpieProvider) nextSettings.previousMagpieProvider = currentProvider
+      const looksLikeOwnWrite = (route) => {
+        if (!route || typeof route !== 'object') return false
+        const key = route.apiKeyEnv
+        const url = typeof route.baseURL === 'string' ? route.baseURL : ''
+        return key === MAGPIE_GATEWAY_CREDENTIAL
+          || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/v1$/i.test(url)
+      }
+      if (hasProvider && !settings.previousMagpieProvider && !looksLikeOwnWrite(currentProvider)) {
+        nextSettings.previousMagpieProvider = currentProvider
+      }
+      // On upgrade from an older version the snapshot can already hold one of
+      // the plugin's own routes. Drop it rather than resurrect a dead endpoint.
+      if (settings.previousMagpieProvider && looksLikeOwnWrite(settings.previousMagpieProvider)) {
+        nextSettings.previousMagpieProvider = null
+      }
       if (settings.pluginOwnedBaseURL !== providerPatch.baseURL) nextSettings.pluginOwnedBaseURL = providerPatch.baseURL
       if (Object.keys(nextSettings).length) {
         try {
