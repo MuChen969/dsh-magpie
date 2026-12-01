@@ -469,12 +469,15 @@ function loopbackFetch(url, options) {
 
 /**
  * Headers a proxied engine response must not copy to the caller.
- * `content-security-policy` is replaced by a plugin-owned policy, and the
- * cookie/Host family is either injected by the proxy or meaningless outside
- * the loopback hop.
+ *
+ * `set-cookie` is deliberately NOT stripped: the engine's own `?k=` handshake
+ * issues the session cookie that the browser must store for subsequent
+ * requests. The proxy forwards that cookie end-to-end instead of minting one
+ * itself — injecting a cookie on the browser's behalf would let any local
+ * process reach the engine API without going through the handshake.
  */
 const STRIPPED_UPSTREAM_HEADERS = new Set([
-  'connection', 'transfer-encoding', 'content-length', 'location', 'set-cookie',
+  'connection', 'transfer-encoding', 'content-length', 'location',
   'content-security-policy', 'x-frame-options',
 ])
 
@@ -903,12 +906,26 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
   function guiUrl() {
     if (!guiPort || !webKey) return ''
     // `?k=` is the engine's own one-time key handshake: it answers with the
-    // session cookie and redirects to `/`. Using it here means the plugin no
-    // longer has to inject a cookie header on the GUI's behalf.
+    // session cookie and redirects to `/`. The proxy rewrites that cookie's
+    // name so the browser can store it for this origin; see guiResponseHeaders.
     return `http://127.0.0.1:${guiPort}/?k=${webKey}`
   }
 
-  /** Copy the engine's auth cookie onto a proxied request. */
+  // The engine names its session cookie `magpie_web_<engine port>`. Because
+  // the browser talks to the proxy port instead, the proxy rewrites the name
+  // in both directions: engine -> browser on Set-Cookie, browser -> engine on
+  // Cookie. This keeps the engine's own authentication intact end-to-end —
+  // unlike the old design, where the proxy injected a cookie on every request
+  // and any local process could reach the engine API without a handshake.
+  // Both names are resolved per request because the ports change on restart.
+  const guiCookieName = () => `magpie_web_${guiPort}`
+  const engineCookieName = () => `magpie_web_${webPort}`
+
+  /**
+   * Forward the browser's cookies to the engine, translating only the session
+   * cookie's name. No cookie is invented here: a request with no handshake
+   * cookie stays unauthenticated, exactly as it would against the engine.
+   */
   function guiRequestHeaders(req) {
     const headers = { ...req.headers }
     delete headers.host
@@ -918,12 +935,38 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
     for (const key of Object.keys(headers)) {
       if (key.startsWith('sec-fetch-') || key === 'sec-gpc' || key === 'forwarded' || key === 'x-forwarded-for') delete headers[key]
     }
-    // Present the request as coming from the engine's own origin.
     headers.origin = webBase
     headers.referer = `${webBase}/`
-    headers.cookie = `magpie_web_${webPort}=${webKey}`
+    const from = guiCookieName()
+    const to = engineCookieName()
+    if (headers.cookie && from !== to) {
+      headers.cookie = headers.cookie.split(';').map((part) => {
+        const trimmed = part.trim()
+        return trimmed.startsWith(`${from}=`)
+          ? to + trimmed.slice(from.length)
+          : trimmed
+      }).join('; ')
+    }
+    // `?k=` is accepted by the engine as a one-shot key handshake; leaving it
+    // in place lets the first request establish the cookie through the engine
+    // itself rather than through any proxy-side secret.
     headers['accept-encoding'] = 'identity'
     return headers
+  }
+
+  /**
+   * Translate the engine's Set-Cookie name to the proxy port before it reaches
+   * the browser, so the browser stores a cookie that the next proxied request
+   * can translate back.
+   */
+  function guiResponseCookies(values) {
+    const from = engineCookieName()
+    const to = guiCookieName()
+    if (from === to) return values
+    return values.map((value) => value.replace(
+      new RegExp(`^${from}=`, 'i'),
+      `${to}=`,
+    ))
   }
 
   /**
@@ -970,6 +1013,14 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
         if (STRIPPED_UPSTREAM_HEADERS.has(key)) continue
         outHeaders[key] = value
       }
+      // The engine's session cookie is named after ITS port; rewrite it to the
+      // GUI origin's port so the browser stores it for this origin. No cookie
+      // is created here — only one the engine actually issued is translated.
+      const setCookies = upstream.headers.getSetCookie?.() ?? (() => {
+        const v = upstream.headers.get('set-cookie')
+        return v ? [v] : []
+      })()
+      if (setCookies.length) outHeaders['set-cookie'] = guiResponseCookies(setCookies)
       if (location) {
         try {
           const u = new URL(location, target)
