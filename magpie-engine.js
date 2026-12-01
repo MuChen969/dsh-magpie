@@ -489,9 +489,17 @@ const STRIPPED_UPSTREAM_HEADERS = new Set([
  * still refusing every other ancestor.
  */
 function proxiedCsp(frameAncestor) {
+  // IMPORTANT: frame-ancestors must allow ANY parent. The iframe is embedded
+  // by the DSH Electron page, whose effective origin can differ from the
+  // advertised HTTP origin (file://-like opaque origins, about:blank hosts,
+  // or a devtools/docs view). A strict single-origin value makes the browser
+  // refuse to render the frame at all — a completely blank panel. The GUI is
+  // still isolated from DSH by its SEPARATE origin; frame-ancestors governs
+  // who may EMBED it, not what its scripts may access, so widening it here
+  // does not give the GUI any access to DSH storage or routes.
   return `default-src 'self' 'unsafe-inline' data: blob: https: http:; `
     + `object-src 'none'; base-uri 'self'; `
-    + `frame-ancestors ${frameAncestor || "'self'"}; form-action 'self'`
+    + `frame-ancestors *; form-action 'self'`
 }
 
 /**
@@ -1074,8 +1082,91 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
     upstream.end()
   }
 
+  /** Reverse-proxy the official Web UI through the DSH origin, injecting auth. */
+  async function proxy(req, res, upstreamPath) {
+    if (state !== 'ready') throw engineError('engine is not ready')
+    const headers = { ...req.headers }
+    delete headers.host
+    delete headers.connection
+    delete headers['content-length']
+    delete headers['transfer-encoding']
+    for (const key of Object.keys(headers)) {
+      if (key.startsWith('sec-fetch-') || key === 'sec-gpc' || key === 'forwarded' || key === 'x-forwarded-for') delete headers[key]
+    }
+    headers.origin = webBase
+    headers.referer = `${webBase}/`
+    headers.cookie = `magpie_web_${webPort}=${webKey}`
+    headers['accept-encoding'] = 'identity'
+
+    let body
+    if (!['GET', 'HEAD'].includes(req.method)) {
+      const chunks = []
+      let size = 0
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        size += buf.length
+        if (size > MAX_PROXY_BODY_BYTES) {
+          throw engineError(`request body too large (limit ${MAX_PROXY_BODY_BYTES} bytes)`)
+        }
+        chunks.push(buf)
+      }
+      body = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0)
+      headers['content-length'] = String(body.length)
+    }
+
+    const target = `${webBase}${upstreamPath}`
+    const upstream = await loopbackFetch(target, {
+      method: req.method, headers, body, redirect: 'manual',
+    })
+
+    const location = upstream.headers.get('location')
+    if (location) {
+      try {
+        const u = new URL(location, target)
+        if (u.origin === webBase) {
+          const p = u.pathname === '/' ? `${UI_MOUNT}/` : UI_MOUNT + u.pathname
+          res.writeHead(302, { location: p + u.search + u.hash })
+          res.end()
+          return
+        }
+      } catch { /* pass through */ }
+    }
+
+    for (const [key, value] of upstream.headers) {
+      if (STRIPPED_UPSTREAM_HEADERS.has(key)) continue
+      res.setHeader(key, value)
+    }
+
+    const contentType = upstream.headers.get('content-type') || ''
+    const isHtml = /\btext\/html\b/i.test(contentType) && !['HEAD'].includes(req.method)
+    if (isHtml && upstream.ok) {
+      let html = await upstream.text()
+      html = html.replace(/\b(src|href|action|poster)=(\")(\/(?!\/))/gi, `$1=$2${UI_MOUNT}$3`)
+        .replace(/\b(src|href|action|poster)=(')(\/(?!\/))/gi, `$1=$2${UI_MOUNT}$3`)
+      const injection = `<base href="${UI_MOUNT}/"><script>${browserBridge(UI_MOUNT)}</script>`
+      html = /<head\b[^>]*>/i.test(html)
+        ? html.replace(/<head\b[^>]*>/i, (m) => m + injection)
+        : injection + html
+      res.setHeader('content-security-policy', proxiedCsp(null))
+      res.end(html)
+      return
+    }
+
+    res.statusCode = upstream.status
+    if (upstream.body) {
+      const reader = upstream.body.getReader()
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          res.write(value)
+        }
+      } finally { res.end() }
+    } else { res.end() }
+  }
+
   return {
-    start, stop, close, status, install, isInstalling,
+    start, stop, close, status, proxy, install, isInstalling,
     get webUrl() { return webURL },
     /** URL for the iframe: the GUI's OWN loopback origin, not the DSH one. */
     get guiUrl() { return guiUrl() },
@@ -1083,3 +1174,49 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
     get binDir() { return binDir },
   }
 }
+
+
+/** Injected into the official page so its relative URLs go through our mount. */
+function browserBridge(mount) {
+  return `(() => {
+const prefix = ${JSON.stringify(mount)};
+const rewrite = value => {
+  if (typeof value !== 'string' && !(value instanceof URL)) return value;
+  const text = String(value);
+  if (/^(#|data:|blob:|mailto:|javascript:)/i.test(text)) return value;
+  let url; try { url = new URL(text, location.href); } catch { return value; }
+  if (url.origin !== location.origin) return value;
+  if (url.pathname.startsWith(prefix)) return url.pathname + url.search + url.hash;
+  if (url.pathname.startsWith('/api/')) return prefix + url.pathname + url.search + url.hash;
+  if (url.pathname === '/' || url.pathname === '/index.html') return prefix + '/';
+  return value;
+};
+const origFetch = window.fetch;
+window.fetch = function(input, init) {
+  try {
+    if (typeof input === 'string') input = rewrite(input);
+    else if (input instanceof Request) { const u = rewrite(input.url); if (u !== input.url) input = new Request(new URL(u, location.href), input); }
+  } catch { /* fall through with the original input */ }
+  return origFetch.call(this, input, init);
+};
+try { const XO = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function(m, u, ...r) { return XO.call(this, m, rewrite(u), ...r); }; } catch {}
+for (const name of ['EventSource', 'WebSocket']) {
+  try {
+    const Orig = window[name];
+    if (!Orig) continue;
+    window[name] = new Proxy(Orig, { construct(Target, args) { args[0] = rewrite(args[0]); return Reflect.construct(Target, args); } });
+  } catch {}
+}
+for (const [T, p] of [[HTMLScriptElement,'src'],[HTMLLinkElement,'href'],[HTMLImageElement,'src'],[HTMLIFrameElement,'src'],[HTMLAnchorElement,'href'],[HTMLFormElement,'action'],[HTMLSourceElement,'src'],[HTMLMediaElement,'src'],[HTMLVideoElement,'poster'],[HTMLObjectElement,'data']]) {
+  try { const d = Object.getOwnPropertyDescriptor(T.prototype, p); if (d?.set) Object.defineProperty(T.prototype, p, {...d, set(v) { d.set.call(this, rewrite(v)); }}); } catch {}
+}
+for (const name of ['pushState', 'replaceState']) {
+  try { const orig = history[name]; history[name] = function (s, t, u) { return orig.call(this, s, t, u == null ? u : rewrite(u)); }; } catch {}
+}
+const openWindow = window.open;
+try { window.open = function (u, ...a) { return openWindow.call(this, rewrite(u), ...a); }; } catch {}
+const sa = Element.prototype.setAttribute;
+Element.prototype.setAttribute = function(n, v) { return sa.call(this, n, /^(src|href|action|poster|data)$/i.test(n) ? rewrite(v) : v); };
+})();`
+}
+

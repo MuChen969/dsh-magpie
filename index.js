@@ -31,7 +31,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
-  createMagpieEngine, DEFAULT_MIRROR, normalizeMirror,
+  createMagpieEngine, UI_MOUNT, DEFAULT_MIRROR, normalizeMirror,
   detectExistingMagpieCached, managedBinaryInfo,
 } from './magpie-engine.js'
 
@@ -919,10 +919,49 @@ export function apply(ctx) {
         }
       }
       autoSyncAfterStart()
-      // The GUI has its own loopback origin; the iframe loads it directly.
-      const url = engine.guiUrl
-      if (!url) return sendJson(res, 503, { ok: false, error: 'Magpie GUI origin is not available yet; retry shortly' })
-      sendJson(res, 200, { ok: true, url })
+      sendJson(res, 200, { ok: true, url: `${UI_MOUNT}/` })
+    },
+  })
+
+  registerRoute({
+    kind: 'prefix',
+    path: UI_MOUNT,
+    handler: async (req, res) => {
+      if (!admit(req, res)) return
+      if (engine.isInstalling()) return sendJson(res, 503, { ok: false, error: 'Magpie engine is being reinstalled, please retry shortly' })
+      const epoch = operationEpoch
+      const url = new URL(req.url || '/', 'http://localhost')
+      const upstreamPath = url.pathname.slice(UI_MOUNT.length) || '/'
+      try {
+        const deadline = Date.now() + 30000
+        while (engine.status().state !== 'ready') {
+          // A reset/reinstall may have changed the engine while we were waiting.
+          if (epochChanged(epoch)) throw new Error('engine changed during GUI request; retry')
+          if (Date.now() > deadline) throw new Error('engine did not become ready in time')
+          await engine.start()
+          if (engine.status().state === 'ready') break
+          await new Promise((resolve) => setTimeout(resolve, 150))
+        }
+        if (engine.status().state === 'ready') autoSyncAfterStart()
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            await engine.proxy(req, res, upstreamPath + url.search)
+            return
+          } catch (error) {
+            diag(`proxy attempt ${attempt} failed: ${String(error?.message ?? error)} | method=${req.method} path=${upstreamPath}`)
+            if (res.headersSent) throw error
+            if (attempt === 2) throw error
+            if (epochChanged(epoch)) throw new Error('engine changed during GUI request; retry')
+            await engine.start()
+            if (engine.status().state === 'ready') autoSyncAfterStart()
+            await new Promise((resolve) => setTimeout(resolve, 150))
+          }
+        }
+      } catch (error) {
+        diag(`ui route failed: ${String(error?.message ?? error)} | method=${req.method} path=${upstreamPath}`)
+        if (!res.headersSent) sendJson(res, 503, { ok: false, error: String(error?.message ?? error) })
+        else res.end()
+      }
     },
   })
 
@@ -937,7 +976,7 @@ export function apply(ctx) {
           if (action === 'start') {
             const s = await engine.start()
             if (s.state === 'ready') autoSyncAfterStart()
-            sendJson(res, 200, { ok: true, state: s.state, guiUrl: engine.guiUrl || null, error: s.error })
+            sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/`, error: s.error })
           } else if (action === 'stop') {
             const s = await engine.stop()
             sendJson(res, 200, { ok: true, state: s.state })
@@ -955,7 +994,7 @@ export function apply(ctx) {
             const s = await engine.start()
             operationEpoch++
             if (s.state === 'ready') autoSyncAfterStart()
-            sendJson(res, 200, { ok: true, state: s.state, guiUrl: engine.guiUrl || null })
+            sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/` })
           }
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
