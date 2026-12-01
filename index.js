@@ -19,26 +19,31 @@
  *   POST /api/dsh-magpie/install           start manual download (async)
  *   POST /api/dsh-magpie/uninstall-engine  manually remove the engine (keeps mirror settings)
  *   GET  /api/dsh-magpie/gui               embedded GUI URL (starts engine on demand)
- *   GET  /api/dsh-magpie/ui/*              reverse proxy to the official Web UI
+ *   POST /api/dsh-magpie/load-models       sync the gateway catalogue into DSH
  *   POST /api/dsh-magpie/start / stop / reset
+ *
+ * The official GUI is NOT proxied through the DSH origin. The engine serves
+ * its pages from its own random loopback origin, so the iframe sandbox's
+ * `allow-same-origin` grants access to that origin alone — never to DSH's
+ * page, storage or HTTP routes.
  */
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
-  createMagpieEngine, UI_MOUNT, DEFAULT_MIRROR, normalizeMirror,
-  detectExistingMagpie, managedBinaryInfo,
+  createMagpieEngine, DEFAULT_MIRROR, normalizeMirror,
+  detectExistingMagpieCached, managedBinaryInfo,
 } from './magpie-engine.js'
 
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const DATA_DIR = join(DSH_HOME, 'dsh-magpie-engine')
 const LEGACY_DATA_DIR = join(DSH_HOME, 'magpie-shell-engine')
-// Credential reference the Magpie gateway profiles authenticate through.
-// DSH marks `apiKeyEnv` as a secret, so `settings.describe()` redacts it from
-// the descriptor's value/base/user views. A model sync that rebuilds a provider
-// from those views would silently drop this field and leave the route with no
-// credential at all ("No API key for provider: magpie"). Keep the reference as
-// a plugin-owned constant so writes always restore it.
+// Credential reference a NEWLY CREATED Magpie gateway route authenticates
+// through. `llm-pi-ai` declares `apiKeyEnv` with `role('credential-ref')`, not
+// `role('secret')`, so `settings.describe()` does NOT redact it and an existing
+// route keeps whatever reference the user configured. This constant is only a
+// default for a route the plugin has to create from scratch; it must never
+// overwrite a user-chosen reference.
 const MAGPIE_GATEWAY_CREDENTIAL = 'MAGPIE_GATEWAY_KEY'
 // Plugin settings live OUTSIDE the engine data directory so a reset (which
 // clears DATA_DIR/magpie) never destroys the user's mirror.
@@ -56,11 +61,24 @@ const DEFAULT_SETTINGS = {
 
 // Only these keys are persisted/exposed. Keeps the settings file free of
 // abandoned fields (e.g. the old `autoStart`, which is not implemented).
+// `previousMagpieProvider` is a one-time snapshot of the user's own
+// `llm-pi-ai.providers.magpie` route taken before this plugin first rewrote
+// it, so a genuine uninstall can restore it rather than leave a dead route.
 function sanitizeSettings(input) {
   const source = input && typeof input === 'object' ? input : {}
-  return {
+  const next = {
     mirror: normalizeMirror(source.mirror ?? DEFAULT_MIRROR),
   }
+  const previous = source.previousMagpieProvider
+  if (previous && typeof previous === 'object' && !Array.isArray(previous)) {
+    next.previousMagpieProvider = previous
+  }
+  // The exact baseURL this plugin last wrote. Uninstall compares against it to
+  // prove the route is still the one the plugin created before touching it.
+  if (typeof source.pluginOwnedBaseURL === 'string' && source.pluginOwnedBaseURL) {
+    next.pluginOwnedBaseURL = source.pluginOwnedBaseURL
+  }
+  return next
 }
 
 /**
@@ -183,9 +201,22 @@ export function apply(ctx) {
   }
 
   async function saveSettings(next) {
-    const { writeFile } = await import('node:fs/promises')
+    const { writeFile, rename, mkdir } = await import('node:fs/promises')
+    const { dirname } = await import('node:path')
     settings = sanitizeSettings({ ...settings, ...next })
-    await writeFile(SETTINGS_FILE, JSON.stringify(settings, null, 2), 'utf8')
+    const body = JSON.stringify(settings, null, 2)
+    // Atomic write: a crash mid-write must not leave a truncated file that the
+    // next activation silently treats as "no settings" and resets to defaults.
+    const tmp = `${SETTINGS_FILE}.${process.pid}.tmp`
+    try {
+      await mkdir(dirname(SETTINGS_FILE), { recursive: true })
+      await writeFile(tmp, body, 'utf8')
+      await rename(tmp, SETTINGS_FILE)
+    } catch (error) {
+      const { rm } = await import('node:fs/promises')
+      await rm(tmp, { force: true }).catch(() => {})
+      throw error
+    }
     return settings
   }
 
@@ -193,6 +224,9 @@ export function apply(ctx) {
     dataDir: DATA_DIR,
     logger: ctx.logger,
     getMirror: () => settings.mirror,
+    // The GUI is served from its own loopback origin, so the only frame
+    // ancestor that may embed it is the DSH page itself.
+    getFrameAncestor: () => dshOrigin(),
   })
 
   const disposers = []
@@ -233,7 +267,8 @@ export function apply(ctx) {
   }
 
   // Remove every artifact this plugin created: the engine binary + private
-  // data, the GitHub mirror settings file and the migration marker.
+  // data, the GitHub mirror settings file and the migration marker, and the
+  // `llm-pi-ai.providers.magpie` route this plugin owns.
   // Invoked only for a genuine uninstall.
   async function purgeAll() {
     const { rm } = await import('node:fs/promises')
@@ -241,6 +276,13 @@ export function apply(ctx) {
     try {
       try { await engine.stop() } catch { /* best effort */ }
       try { await engine.close() } catch { /* best effort */ }
+
+      // Restore the DSH route BEFORE deleting the settings file, because the
+      // snapshot lives there. Without this the model picker keeps a `magpie`
+      // provider pointing at a loopback port that no longer exists, and every
+      // request against it fails.
+      await restoreMagpieProvider()
+
       // Windows keeps file handles briefly after the child exits; retry before
       // giving up so a transient lock does not strand the ~100 MB binary.
       for (let attempt = 0; attempt < 10; attempt++) {
@@ -260,11 +302,56 @@ export function apply(ctx) {
         ctx.logger?.warn?.(`[dsh-magpie] uninstall: data removal incomplete: ${String(lastRmError?.message ?? lastRmError)}`)
         return { ok: false, error: String(lastRmError?.message ?? lastRmError) }
       }
-      ctx.logger?.info?.('[dsh-magpie] uninstalled: engine, data and mirror settings removed')
+      ctx.logger?.info?.('[dsh-magpie] uninstalled: engine, data, mirror settings and magpie route removed')
       return { ok: true }
     } catch (error) {
       ctx.logger?.warn?.(`[dsh-magpie] uninstall cleanup failed: ${String(error?.message ?? error)}`)
       return { ok: false, error: String(error?.message ?? error) }
+    }
+  }
+
+  /**
+   * Undo this plugin's write to `llm-pi-ai.providers.magpie`.
+   *
+   * Ownership is decided by the exact URL this plugin last wrote, not by a
+   * shape test: a desktop Magpie also listens on a loopback port
+   * (`127.0.0.1:3425`), so "loopback + /v1" would wrongly claim the user's own
+   * route and delete it. `pluginOwnedBaseURL` remembers the precise value the
+   * last sync produced.
+   *
+   * - With a snapshot, the user's original route is put back verbatim.
+   * - With no snapshot and a plugin-owned URL, the route is removed outright.
+   * - Anything else was set up by the user or another tool and is left alone.
+   *
+   * Best effort: a failure is logged and never blocks the rest of the purge.
+   */
+  async function restoreMagpieProvider() {
+    try {
+      const descriptor = (ctx.settings?.describe?.() ?? []).find((row) => row && row.ns === 'llm-pi-ai')
+      if (!descriptor) return
+      const current = descriptor.value?.providers?.magpie
+      if (!current || typeof current !== 'object') return
+      const baseURL = typeof current.baseURL === 'string' ? current.baseURL : ''
+      const previous = settings.previousMagpieProvider
+      const owned = typeof settings.pluginOwnedBaseURL === 'string' ? settings.pluginOwnedBaseURL : ''
+      const pluginOwned = Boolean(owned) && baseURL === owned
+      if (!pluginOwned && !previous) {
+        ctx.logger?.info?.('[dsh-magpie] uninstall: magpie route was not created by this plugin; leaving it in place')
+        return
+      }
+      if (!pluginOwned) {
+        ctx.logger?.info?.('[dsh-magpie] uninstall: magpie route was changed after this plugin wrote it; leaving it in place')
+        return
+      }
+      if (previous && typeof previous === 'object') {
+        await ctx.settings.update('llm-pi-ai', { providers: { magpie: previous } }, descriptor.revision)
+        ctx.logger?.info?.('[dsh-magpie] uninstall: restored the previous magpie route')
+        return
+      }
+      await ctx.settings.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', 'magpie'] }], descriptor.revision)
+      ctx.logger?.info?.('[dsh-magpie] uninstall: removed the magpie route this plugin created')
+    } catch (error) {
+      ctx.logger?.warn?.(`[dsh-magpie] uninstall: magpie route cleanup failed: ${String(error?.message ?? error)}`)
     }
   }
 
@@ -280,7 +367,13 @@ export function apply(ctx) {
     // why we defer the purge and watch for it here.
     if (reason === 'install' || stage === 'enable') {
       removeStarted = false
+      const wasPending = Boolean(purgeTimer)
       if (purgeTimer) { clearTimeout(purgeTimer); purgeTimer = null }
+      // The update path ends here: the bundle is installed again, so this
+      // generation will never purge. Release the root listener now instead of
+      // leaking one per update — otherwise the next genuine uninstall runs
+      // several stale purgeAll() calls concurrently.
+      if (wasPending) disposeUninstallEvents()
       return
     }
 
@@ -394,6 +487,14 @@ export function apply(ctx) {
   }
 
   const MAX_BODY_BYTES = 1024 * 1024
+  /** Raised by {@link readBody} so callers answer 413 instead of acting on `{}`. */
+  class BodyTooLargeError extends Error {
+    constructor() {
+      super(`request body exceeds ${MAX_BODY_BYTES} bytes`)
+      this.name = 'BodyTooLargeError'
+      this.statusCode = 413
+    }
+  }
   async function readBody(req) {
     const chunks = []
     let size = 0
@@ -409,7 +510,12 @@ export function apply(ctx) {
       }
       if (!tooLarge) chunks.push(buf)
     }
-    if (tooLarge || chunks.length === 0) return {}
+    // Refuse oversized bodies loudly. Returning `{}` here used to let a
+    // truncated payload through as "no fields supplied", which for
+    // /install/config meant "save an empty mirror" and for /install meant
+    // "install with the default mirror" — both silently wrong.
+    if (tooLarge) throw new BodyTooLargeError()
+    if (chunks.length === 0) return {}
     // Decode once, as a whole: per-chunk toString() corrupts multi-byte chars
     // that straddle a TCP chunk boundary.
     const body = Buffer.concat(chunks).toString('utf8')
@@ -441,7 +547,12 @@ export function apply(ctx) {
     try {
       disposers.push(ctx.webServer.register(route))
     } catch (error) {
-      if (!String(error?.message ?? error).includes('duplicate')) throw error
+      // A duplicate (kind, path) happens when an HMR reload registers before the
+      // previous generation's disposer ran. Swallowing it silently used to
+      // leave the plugin with NO routes at all — every UI call would 404.
+      const message = String(error?.message ?? error)
+      if (!message.includes('duplicate')) throw error
+      ctx.logger?.warn?.(`[dsh-magpie] route ${route.path} already registered; keeping the existing one (${message})`)
     }
   }
 
@@ -500,13 +611,17 @@ export function apply(ctx) {
       // Merge with the existing catalog: add missing ids, refresh metadata
       // of ids already present, and keep every unrelated model untouched.
       // `settings.update()` merges plain objects but REPLACES arrays, so the
-      // whole list must be rebuilt here. Reading it from a descriptor that is
-      // momentarily unavailable would yield `[]` and silently delete every
-      // model the user configured, so an unreadable provider aborts instead.
-      if (!currentProvider || typeof currentProvider !== 'object') {
-        throw new Error('无法读取 DSH 的 llm-pi-ai → magpie provider 配置，已中止同步以免覆盖现有模型。请重启 DSH 后重试。')
+      // whole list must be rebuilt here.
+      //
+      // A missing `providers.magpie` is the NORMAL state of a fresh install,
+      // not an error: `settings.update()` -> `configEditor.edit()` creates the
+      // row when it does not exist yet. Only an unreadable `llm-pi-ai`
+      // descriptor means the plugin cannot write the route at all.
+      if (!descriptor) {
+        throw new Error('DSH 未加载 llm-pi-ai 插件，无法写入 magpie 模型路由。请在设置中确认该插件已启用后重启 DSH。')
       }
-      const existing = Array.isArray(currentProvider.models) ? currentProvider.models : []
+      const hasProvider = currentProvider && typeof currentProvider === 'object'
+      const existing = hasProvider && Array.isArray(currentProvider.models) ? currentProvider.models : []
       const byId = new Map()
       for (const model of existing) {
         if (model && typeof model.id === 'string') byId.set(model.id, model)
@@ -528,19 +643,34 @@ export function apply(ctx) {
       // strict validator re-parses the full route, so route-level fields
       // (`api`, `baseURL`, `apiKeyEnv`, ...) must be present or models that
       // the installed catalog does not describe are rejected as "needs an
-      // api". Reusing the descriptor's value keeps the ordinary fields, but
-      // NOT `apiKeyEnv`: DSH marks it a secret and redacts it from every
-      // descriptor view, so it must be restored explicitly. Otherwise the
-      // route loses its credential and pi-ai reports
-      // "No API key for provider: magpie" on the next request.
-      const providerPatch = { ...(currentProvider || {}), models }
+      // api". `settings.describe()` does NOT redact `apiKeyEnv` (its schema
+      // role is `credential-ref`, not `secret`), so an existing route's
+      // credential reference and every other user field survive the spread.
+      const providerPatch = { ...(hasProvider ? currentProvider : {}), models }
       if (!providerPatch.api) providerPatch.api = 'openai-completions'
-      // Restore the credential reference from the plugin-owned constant;
-      // never trust the redacted descriptor to carry it.
-      providerPatch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
-      // DSH must call these models through the same built-in gateway we
-      // discovered them from, not the desktop Magpie on 3425.
+      // Only supply a credential reference when the route has none. Overwriting
+      // it would silently repoint a user-configured route at this plugin's key.
+      if (!providerPatch.apiKeyEnv) providerPatch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
+      // `baseURL` must be overwritten: the built-in gateway port is random and
+      // changes on every start, so a stale value cannot reach the engine.
       providerPatch.baseURL = `${base.replace(/\/+$/, '')}/v1`
+
+      // Snapshot the user's pre-existing route ONCE, before the first write
+      // ever changes it, so a genuine bundle uninstall can put it back instead
+      // of leaving a provider that points at a dead loopback port. The exact
+      // URL written is recorded too, so uninstall can prove ownership instead
+      // of guessing from the URL's shape (a desktop Magpie also uses loopback).
+      const nextSettings = {}
+      if (hasProvider && !settings.previousMagpieProvider) nextSettings.previousMagpieProvider = currentProvider
+      if (settings.pluginOwnedBaseURL !== providerPatch.baseURL) nextSettings.pluginOwnedBaseURL = providerPatch.baseURL
+      if (Object.keys(nextSettings).length) {
+        try {
+          await saveSettings(nextSettings)
+        } catch (error) {
+          ctx.logger?.warn?.(`[dsh-magpie] could not record magpie route ownership: ${String(error?.message ?? error)}`)
+        }
+      }
+
       await ctx.settings.update(
         'llm-pi-ai',
         { providers: { magpie: providerPatch } },
@@ -619,7 +749,7 @@ export function apply(ctx) {
       if (!admit(req, res)) return
       const s = engine.status()
       const managed = managedBinaryInfo(DATA_DIR)
-      const detection = await detectExistingMagpie({ dataDir: DATA_DIR })
+      const detection = await detectExistingMagpieCached({ dataDir: DATA_DIR })
       sendJson(res, 200, {
         ok: true,
         installed: managed.exists,
@@ -650,7 +780,8 @@ export function apply(ctx) {
           const saved = await saveSettings(next)
           return sendJson(res, 200, { ok: true, settings: saved })
         } catch (error) {
-          return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+          const code = error instanceof BodyTooLargeError ? 413 : 500
+          return sendJson(res, code, { ok: false, error: String(error?.message ?? error) })
         }
       }
       return sendJson(res, 405, { ok: false, error: 'method not allowed' })
@@ -663,7 +794,13 @@ export function apply(ctx) {
     handler: async (req, res) => {
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
       if (!admit(req, res)) return
-      const body = await readBody(req)
+      let body
+      try {
+        body = await readBody(req)
+      } catch (error) {
+        const code = error instanceof BodyTooLargeError ? 413 : 500
+        return sendJson(res, code, { ok: false, error: String(error?.message ?? error) })
+      }
       const mirror = body.mirror === undefined ? undefined : normalizeMirror(body.mirror)
       const epoch = operationEpoch
       // Fire-and-forget: the UI polls /install/status for progress.
@@ -738,7 +875,6 @@ export function apply(ctx) {
         available: s.available,
         version: s.version,
         error: s.error,
-        guiUrl: `${UI_MOUNT}/`,
         gatewayUrl: s.gatewayUrl,
         dataDir: DATA_DIR,
         install: s.install,
@@ -759,49 +895,10 @@ export function apply(ctx) {
         }
       }
       autoSyncAfterStart()
-      sendJson(res, 200, { ok: true, url: `${UI_MOUNT}/` })
-    },
-  })
-
-  registerRoute({
-    kind: 'prefix',
-    path: UI_MOUNT,
-    handler: async (req, res) => {
-      if (!admit(req, res)) return
-      if (engine.isInstalling()) return sendJson(res, 503, { ok: false, error: 'Magpie engine is being reinstalled, please retry shortly' })
-      const epoch = operationEpoch
-      const url = new URL(req.url || '/', 'http://localhost')
-      const upstreamPath = url.pathname.slice(UI_MOUNT.length) || '/'
-      try {
-        const deadline = Date.now() + 30000
-        while (engine.status().state !== 'ready') {
-          // A reset/reinstall may have changed the engine while we were waiting.
-          if (epochChanged(epoch)) throw new Error('engine changed during GUI request; retry')
-          if (Date.now() > deadline) throw new Error('engine did not become ready in time')
-          await engine.start()
-          if (engine.status().state === 'ready') break
-          await new Promise((resolve) => setTimeout(resolve, 150))
-        }
-        if (engine.status().state === 'ready') autoSyncAfterStart()
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            await engine.proxy(req, res, upstreamPath + url.search)
-            return
-          } catch (error) {
-            diag(`proxy attempt ${attempt} failed: ${String(error?.message ?? error)} | method=${req.method} path=${upstreamPath}`)
-            if (res.headersSent) throw error
-            if (attempt === 2) throw error
-            if (epochChanged(epoch)) throw new Error('engine changed during GUI request; retry')
-            await engine.start()
-            if (engine.status().state === 'ready') autoSyncAfterStart()
-            await new Promise((resolve) => setTimeout(resolve, 150))
-          }
-        }
-      } catch (error) {
-        diag(`ui route failed: ${String(error?.message ?? error)} | method=${req.method} path=${upstreamPath}`)
-        if (!res.headersSent) sendJson(res, 503, { ok: false, error: String(error?.message ?? error) })
-        else res.end()
-      }
+      // The GUI has its own loopback origin; the iframe loads it directly.
+      const url = engine.guiUrl
+      if (!url) return sendJson(res, 503, { ok: false, error: 'Magpie GUI origin is not available yet; retry shortly' })
+      sendJson(res, 200, { ok: true, url })
     },
   })
 
@@ -816,7 +913,7 @@ export function apply(ctx) {
           if (action === 'start') {
             const s = await engine.start()
             if (s.state === 'ready') autoSyncAfterStart()
-            sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/`, error: s.error })
+            sendJson(res, 200, { ok: true, state: s.state, guiUrl: engine.guiUrl || null, error: s.error })
           } else if (action === 'stop') {
             const s = await engine.stop()
             sendJson(res, 200, { ok: true, state: s.state })
@@ -834,7 +931,7 @@ export function apply(ctx) {
             const s = await engine.start()
             operationEpoch++
             if (s.state === 'ready') autoSyncAfterStart()
-            sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/` })
+            sendJson(res, 200, { ok: true, state: s.state, guiUrl: engine.guiUrl || null })
           }
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })

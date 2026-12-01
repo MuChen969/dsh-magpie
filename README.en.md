@@ -25,12 +25,23 @@ Add a **Model workbench** entry to the DSH sidebar. Clicking it shows the offici
 | **🔁 Configurable GitHub mirror** | Set a custom mirror prefix to speed up binary downloads; saved permanently. For security, release metadata and checksums always come from official GitHub. |
 | **🔍 Duplicate detection** | Detects only other Magpie plugins inside DSH and warns you, avoiding duplicated resources. |
 | **🧩 Self-contained instance** | The engine runs in a DSH-managed private directory with random ports; it never calls or interferes with an external Magpie installation. |
+| **🔒 Isolated origin** | The official GUI is served from its own loopback origin (127.0.0.1:<random port>), **not through the DSH origin**. Embedded scripts can therefore only reach that origin and cannot read DSH's page, storage or HTTP routes. |
 | **⚡ On-demand start/stop** | Start or stop manually, or start automatically when opening the workbench; no autostart with DSH. |
-| **🔄 Auto sync + manual model loading** | The engine **automatically syncs once after every start**: it pulls the model list from the built-in gateway, merges it into DSH's `magpie` provider and points `baseURL` at the current gateway (the random port changes on each restart). A **Load models** button on the left of the workbench toolbar re-syncs at any time. The merge keeps unrelated models, adds missing ones, and refreshes metadata of existing ids, so the two Magpie instances stay independent. |
+| **🔄 Auto sync + manual model loading** | The engine **automatically syncs once after every start**: it pulls the model list from the built-in gateway, merges it into DSH's `magpie` provider and points `baseURL` at the current gateway (the random port changes on each restart). A **Load models** button on the left of the workbench toolbar re-syncs at any time. The merge keeps unrelated models, adds missing ones, and refreshes metadata of existing ids. **A provider that does not exist yet is created**; if you configured one yourself, only `baseURL` is updated and your `apiKeyEnv` and other fields are preserved. |
 | **🗑️ Manual engine uninstall** | An "Uninstall engine" button on the plugin detail page removes the engine binary and private data, while **keeping** the GitHub mirror config; click **Install engine** again to reinstall. |
-| **🧹 Uninstall follows DSH's official mechanism** | When you remove the bundle from the DSH plugin panel, the plugin detects the genuine uninstall through the official `plugin-manager/operation` event (`settled/remove/applied`) and then stops the Magpie child process and removes the engine binary, private data directory and GitHub mirror config. Updates, disabling, HMR reloads and DSH shutdown do not trigger cleanup. |
+| **🧹 Uninstall follows DSH's official mechanism** | When you remove the bundle from the DSH plugin panel, the plugin detects the genuine uninstall through the official `plugin-manager/operation` event (`settled/remove/applied`) and then stops the Magpie child process, removes the engine binary, private data directory and GitHub mirror config, and restores your previous `llm-pi-ai → magpie` route (removing it when this plugin created it). Updates, disabling, HMR reloads and DSH shutdown do not trigger cleanup. |
 
-The plugin UI follows DSH's official design language: controls use host theme tokens and the sidebar glyph is an outlined icon matching native entries. The official engine GUI itself is left untouched.
+The plugin UI follows DSH's official design language: controls use host theme tokens and the sidebar glyph is an outlined icon matching native entries. The official engine GUI itself is left untouched. UI text goes through DSH's Client locale service and follows the host language.
+
+### Security boundary
+
+The embedded official GUI is a **third-party executable downloaded from GitHub**. This plugin:
+
+- verifies the binary against the official `SHA256SUMS` twice (after download and again after it lands on disk) and refuses it on mismatch;
+- passes the child process only 14 platform-essential environment variables, never DSH credentials;
+- serves the GUI pages from its own **isolated loopback origin**, with a plugin-imposed CSP whose `frame-ancestors` admits only the DSH page — so GUI scripts cannot reach DSH storage or routes.
+
+Note that a SHA-256 check proves the binary matches the official release; it does **not** prove the program is free of bugs or malicious behavior. Treat it like any third-party software. For stronger isolation, disable this plugin and run Magpie on its own.
 
 ## Preview
 

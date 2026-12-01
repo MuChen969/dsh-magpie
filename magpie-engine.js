@@ -25,6 +25,14 @@ import os from 'node:os'
 import http from 'node:http'
 
 const RELEASES_API = 'https://api.github.com/repos/yetone/magpie-releases/releases/latest'
+/**
+ * Legacy DSH-origin mount for the embedded GUI.
+ *
+ * The GUI is no longer served through the DSH origin (that put a downloaded
+ * third-party app in the same origin as DSH's own page). The constant is kept
+ * exported only so a stale browser tab pointing at the old path can be
+ * recognised; nothing registers a route under it any more.
+ */
 export const UI_MOUNT = '/api/dsh-magpie/ui'
 /** Bound on a proxied request body (mirrors the host readBody limit). */
 const MAX_PROXY_BODY_BYTES = 1024 * 1024
@@ -364,6 +372,25 @@ export function managedBinaryInfo(dataDir) {
 }
 
 /**
+ * Cached wrapper around {@link detectExistingMagpie}.
+ *
+ * The install card polls `/install/status` every 1.2 s while a download runs,
+ * and each poll used to re-read two `node_modules` trees synchronously on the
+ * event loop. The duplicate set changes on a timescale of minutes, so a short
+ * cache is enough and removes the repeated synchronous directory scans.
+ */
+const DUPLICATE_CACHE_TTL_MS = 30_000
+const duplicateCache = new Map()
+export async function detectExistingMagpieCached(options = {}) {
+  const key = `${options.dataDir ?? ''}\u0000${options.selfPackageName ?? 'dsh-magpie'}`
+  const hit = duplicateCache.get(key)
+  if (hit && Date.now() - hit.at < DUPLICATE_CACHE_TTL_MS) return hit.value
+  const value = await detectExistingMagpie(options)
+  duplicateCache.set(key, { at: Date.now(), value })
+  return value
+}
+
+/**
  * Detect other Magpie-related plugins installed inside DSH only.
  * Standalone installations and PATH binaries are intentionally ignored:
  * the embedded instance is isolated, so only in-DSH duplicates matter.
@@ -441,14 +468,51 @@ function loopbackFetch(url, options) {
 }
 
 /**
+ * Headers a proxied engine response must not copy to the caller.
+ * `content-security-policy` is replaced by a plugin-owned policy, and the
+ * cookie/Host family is either injected by the proxy or meaningless outside
+ * the loopback hop.
+ */
+const STRIPPED_UPSTREAM_HEADERS = new Set([
+  'connection', 'transfer-encoding', 'content-length', 'location', 'set-cookie',
+  'content-security-policy', 'x-frame-options',
+])
+
+/**
+ * The policy every proxied engine page is served under.
+ *
+ * The engine ships no CSP of its own, so one is imposed here. `'unsafe-inline'`
+ * is required by the official UI's inline boot script; everything else is kept
+ * as tight as a third-party workbench allows. `frame-ancestors` is narrowed to
+ * the DSH origin rather than `'self'` so the GUI can be framed by DSH while
+ * still refusing every other ancestor.
+ */
+function proxiedCsp(frameAncestor) {
+  return `default-src 'self' 'unsafe-inline' data: blob: https: http:; `
+    + `object-src 'none'; base-uri 'self'; `
+    + `frame-ancestors ${frameAncestor || "'self'"}; form-action 'self'`
+}
+
+/**
  * Create the embedded engine controller.
  * @param {object} options
  * @param {string} options.dataDir absolute path for the engine's private home
  * @param {object} options.logger optional logger with info/warn
  * @param {function} options.getMirror optional () => string, returns configured mirror
  */
-export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
+export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncestor } = {}) {
   if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw new TypeError('dataDir must be absolute')
+
+  /** The one origin allowed to frame the GUI, resolved lazily each response. */
+  function guiFrameAncestor() {
+    try {
+      const raw = getFrameAncestor?.()
+      if (!raw) return null
+      return new URL(raw).origin
+    } catch {
+      return null
+    }
+  }
 
   const home = path.join(dataDir, 'magpie')
   const binDir = path.join(dataDir, 'bin')
@@ -466,6 +530,21 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
   let closing = null
   let closed = false
   let installState = { installing: false, progress: null, lastResult: null, error: null }
+
+  // Dedicated reverse proxy that gives the official GUI an origin of its own.
+  //
+  // SECURITY: the GUI is a downloaded third-party executable. Serving its
+  // pages from the DSH origin (the previous design) put them in the same
+  // origin as DSH's own page, so `allow-same-origin` in the iframe sandbox
+  // let them read DSH storage and call any DSH HTTP route. A separate
+  // loopback origin confines that access to the GUI itself.
+  //
+  // The engine serves every asset with a RELATIVE path (`boot.js`, `app.css`),
+  // so nothing has to be rewritten: the proxy forwards bytes verbatim and only
+  // injects the engine's own auth cookie. That also removes the previous
+  // HTML rewriting and the `window.fetch`/DOM-prototype hijacking bridge.
+  let guiServer = null
+  let guiPort = 0
 
   // `binary` is only populated after the first install/boot in this process,
   // so a DSH restart with an already-installed binary would otherwise report
@@ -691,6 +770,13 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
           })
           const body = await res.json()
           if (res.ok && body && typeof body === 'object' && !Array.isArray(body)) {
+            // Bind the dedicated GUI origin only once the engine answers, so
+            // the proxy never forwards to a half-started process.
+            try {
+              await startGuiServer()
+            } catch (guiError) {
+              logger?.warn?.(`[magpie-engine] could not start the GUI origin: ${String(guiError?.message ?? guiError)}`)
+            }
             state = 'ready'
             error = null
             logger?.info?.('[magpie-engine] official Web UI ready')
@@ -745,6 +831,10 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
           try { await starting } catch { /* a failed start spawned nothing to kill */ }
         }
         await stopChild()
+        // The GUI origin must go with the engine: leaving it listening would
+        // keep a proxy alive that forwards to a dead port, and it holds a
+        // random port the next start should be free to reuse.
+        await stopGuiServer()
         state = 'stopped'
         error = null
         webURL = ''
@@ -768,9 +858,58 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     try { await stop() } catch { /* best effort during shutdown */ }
   }
 
-  /** Reverse-proxy the official Web UI through the DSH origin, injecting auth. */
-  async function proxy(req, res, upstreamPath) {
-    if (state !== 'ready') throw engineError('engine is not ready')
+  /**
+   * Start the dedicated GUI origin on its own random loopback port.
+   *
+   * Idempotent: a server already listening on the current engine generation is
+   * reused. The listener is torn down by {@link stopGuiServer} whenever the
+   * engine stops, so a stale proxy can never outlive the process it forwards to.
+   */
+  async function startGuiServer() {
+    if (guiServer) return guiPort
+    const port = await freePort()
+    const server = http.createServer((req, res) => {
+      void handleGuiRequest(req, res)
+    })
+    // WebSocket / SSE upgrades the official UI opens must reach the engine too.
+    server.on('upgrade', (req, socket, head) => {
+      handleGuiUpgrade(req, socket, head)
+    })
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen({ host: '127.0.0.1', port, exclusive: true }, resolve)
+    })
+    guiServer = server
+    guiPort = port
+    logger?.info?.(`[magpie-engine] GUI origin listening on 127.0.0.1:${port}`)
+    return port
+  }
+
+  /** Stop the dedicated GUI origin, if any. */
+  async function stopGuiServer() {
+    const server = guiServer
+    guiServer = null
+    guiPort = 0
+    if (!server) return
+    await new Promise((resolve) => {
+      try { server.close(() => resolve()) } catch { resolve() }
+      // `close()` waits for live sockets; drop them so a restart is not blocked
+      // by an idle iframe connection.
+      try { server.closeAllConnections?.() } catch { /* older Node */ }
+    })
+  }
+
+  /** The absolute URL an iframe should load to reach the official GUI. */
+  function guiUrl() {
+    if (!guiPort || !webKey) return ''
+    // `?k=` is the engine's own one-time key handshake: it answers with the
+    // session cookie and redirects to `/`. Using it here means the plugin no
+    // longer has to inject a cookie header on the GUI's behalf.
+    return `http://127.0.0.1:${guiPort}/?k=${webKey}`
+  }
+
+  /** Copy the engine's auth cookie onto a proxied request. */
+  function guiRequestHeaders(req) {
     const headers = { ...req.headers }
     delete headers.host
     delete headers.connection
@@ -779,98 +918,74 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     for (const key of Object.keys(headers)) {
       if (key.startsWith('sec-fetch-') || key === 'sec-gpc' || key === 'forwarded' || key === 'x-forwarded-for') delete headers[key]
     }
+    // Present the request as coming from the engine's own origin.
     headers.origin = webBase
     headers.referer = `${webBase}/`
     headers.cookie = `magpie_web_${webPort}=${webKey}`
     headers['accept-encoding'] = 'identity'
+    return headers
+  }
 
-    let body
-    if (!['GET', 'HEAD'].includes(req.method)) {
-      const chunks = []
-      let size = 0
-      for await (const chunk of req) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        size += buf.length
-        if (size > MAX_PROXY_BODY_BYTES) {
-          throw engineError(`request body too large (limit ${MAX_PROXY_BODY_BYTES} bytes)`)
-        }
-        chunks.push(buf)
-      }
-      body = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0)
-      headers['content-length'] = String(body.length)
-    }
-
-    const target = `${webBase}${upstreamPath}`
-    const upstream = await loopbackFetch(target, {
-      method: req.method,
-      headers,
-      body,
-      redirect: 'manual',
-    })
-
-    const location = upstream.headers.get('location')
-    if (location) {
-      try {
-        const u = new URL(location, target)
-        if (u.origin === webBase) {
-          const p = u.pathname === '/' ? `${UI_MOUNT}/` : UI_MOUNT + u.pathname
-          res.writeHead(302, { location: p + u.search + u.hash })
-          res.end()
-          return
-        }
-      } catch { /* pass through */ }
-    }
-
-    const contentType = upstream.headers.get('content-type') || ''
-    const isHtml = /\btext\/html\b/i.test(contentType) && !['HEAD'].includes(req.method)
-
-    for (const [key, value] of upstream.headers) {
-      // The upstream CSP is dropped because the HTML is rewritten and our
-      // bridge script is injected; a replacement CSP is set below. Passing the
-      // original through would block the injected bridge.
-      if (['connection', 'transfer-encoding', 'content-length', 'location', 'set-cookie', 'content-security-policy'].includes(key)) continue
-      res.setHeader(key, value)
-    }
-
-    if (isHtml && upstream.ok) {
-      let html = await upstream.text()
-      // Rewrite root-absolute attributes through the mount. Bare relative
-      // paths (`./x`, `x.js`) are left alone: the injected <base> already
-      // resolves them against the mount, and rewriting them here would
-      // double-prefix anything the base tag handles correctly.
-      html = html.replace(/\b(src|href|action|poster)=(\")(\/(?!\/))/gi, `$1=$2${UI_MOUNT}$3`)
-        .replace(/\b(src|href|action|poster)=(')(\/(?!\/))/gi, `$1=$2${UI_MOUNT}$3`)
-      // `srcset` carries a comma-separated candidate list, which the
-      // attribute rewrites above never see; rewrite each candidate's leading
-      // slash so responsive images resolve through the mount too.
-      html = html.replace(/\bsrcset=(["'])([^"']*)\1/gi, (match, quote, value) => {
-        const rewritten = value.split(',').map((candidate) => {
-          const trimmed = candidate.trim()
-          if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) return candidate
-          return ` ${UI_MOUNT}${trimmed}`
-        }).join(',')
-        return `srcset=${quote}${rewritten}${quote}`
-      })
-      const injection = `<base href="${UI_MOUNT}/"><script>${browserBridge(UI_MOUNT)}</script>`
-      html = /<head\b[^>]*>/i.test(html)
-        ? html.replace(/<head\b[^>]*>/i, (m) => m + injection)
-        : injection + html
-      // The GUI is a third-party app served from the DSH origin. We strip the
-      // upstream CSP during rewriting, so install a replacement. Inline scripts
-      // remain permitted ('unsafe-inline') because the official UI relies on
-      // them and we cannot verify every bundle build here; removing them would
-      // risk breaking the workbench. We still add the high-value, low-breakage
-      // restrictions: no plugins/objects, no base-tag hijacking, no framing by
-      // other sites, and forms may only post back to the DSH origin.
-      res.setHeader('content-security-policy',
-        `default-src 'self' 'unsafe-inline' data: blob: https: http:; ` +
-        `object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'`)
-      res.end(html)
+  /**
+   * Answer one GUI-origin HTTP request by forwarding it to the engine.
+   * Never throws: a failure becomes a 502 so the iframe shows an error page
+   * instead of hanging.
+   */
+  async function handleGuiRequest(req, res) {
+    if (state !== 'ready' || !webBase) {
+      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('Magpie engine is not ready')
       return
     }
+    try {
+      const headers = guiRequestHeaders(req)
+      let body
+      if (!['GET', 'HEAD'].includes(req.method)) {
+        const chunks = []
+        let size = 0
+        for await (const chunk of req) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+          size += buf.length
+          if (size > MAX_PROXY_BODY_BYTES) {
+            res.writeHead(413, { 'content-type': 'text/plain; charset=utf-8' })
+            res.end(`request body too large (limit ${MAX_PROXY_BODY_BYTES} bytes)`)
+            return
+          }
+          chunks.push(buf)
+        }
+        body = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0)
+        headers['content-length'] = String(body.length)
+      }
 
-    res.statusCode = upstream.status
-    if (upstream.body) {
+      const target = `${webBase}${req.url || '/'}`
+      const upstream = await loopbackFetch(target, {
+        method: req.method, headers, body, redirect: 'manual',
+      })
+
+      // A same-origin absolute redirect must stay on the GUI origin, not leak
+      // the engine's private port to the browser.
+      const location = upstream.headers.get('location')
+      const outHeaders = {}
+      for (const [key, value] of upstream.headers) {
+        if (STRIPPED_UPSTREAM_HEADERS.has(key)) continue
+        outHeaders[key] = value
+      }
+      if (location) {
+        try {
+          const u = new URL(location, target)
+          outHeaders.location = u.origin === webBase
+            ? `${u.pathname}${u.search}${u.hash}`
+            : location
+        } catch {
+          outHeaders.location = location
+        }
+      }
+      // The engine ships no CSP; impose one here. `frame-ancestors` admits the
+      // DSH page that hosts this iframe and nothing else.
+      outHeaders['content-security-policy'] = proxiedCsp(guiFrameAncestor())
+
+      res.writeHead(upstream.status, outHeaders)
+      if (!upstream.body) { res.end(); return }
       const reader = upstream.body.getReader()
       try {
         while (true) {
@@ -881,59 +996,71 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
       } finally {
         res.end()
       }
-    } else {
-      res.end()
+    } catch (failure) {
+      logger?.warn?.(`[magpie-engine] GUI proxy failed: ${String(failure?.message ?? failure)}`)
+      if (!res.headersSent) {
+        res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
+        res.end(`Magpie GUI unavailable: ${String(failure?.message ?? failure)}`)
+      } else {
+        res.end()
+      }
     }
   }
 
+  /**
+   * Forward a WebSocket (or other) upgrade from the GUI origin to the engine.
+   * Best effort: a failure destroys the client socket rather than leaving it
+   * half-open.
+   */
+  function handleGuiUpgrade(req, socket, head) {
+    if (state !== 'ready' || !webBase) { try { socket.destroy() } catch { /* gone */ } return }
+    const headers = guiRequestHeaders(req)
+    let upstream
+    try {
+      upstream = http.request({
+        host: '127.0.0.1',
+        port: webPort,
+        method: req.method,
+        path: req.url || '/',
+        headers,
+      })
+    } catch {
+      try { socket.destroy() } catch { /* gone */ }
+      return
+    }
+    upstream.on('upgrade', (upRes, upSocket, upHead) => {
+      const lines = [`HTTP/1.1 ${upRes.statusCode} ${upRes.statusMessage}`]
+      for (let i = 0; i < upRes.rawHeaders.length; i += 2) {
+        lines.push(`${upRes.rawHeaders[i]}: ${upRes.rawHeaders[i + 1]}`)
+      }
+      try { socket.write(`${lines.join('\r\n')}\r\n\r\n`) } catch { /* gone */ }
+      if (upHead?.length) { try { socket.write(upHead) } catch { /* gone */ } }
+      if (head?.length) { try { upSocket.write(head) } catch { /* gone */ } }
+      upSocket.pipe(socket).pipe(upSocket)
+      upSocket.on('error', () => { try { socket.destroy() } catch { /* gone */ } })
+      socket.on('error', () => { try { upSocket.destroy() } catch { /* gone */ } })
+    })
+    upstream.on('response', (upRes) => {
+      // Not an upgrade after all: relay the plain response and close.
+      const lines = [`HTTP/1.1 ${upRes.statusCode} ${upRes.statusMessage}`]
+      for (let i = 0; i < upRes.rawHeaders.length; i += 2) {
+        lines.push(`${upRes.rawHeaders[i]}: ${upRes.rawHeaders[i + 1]}`)
+      }
+      try {
+        socket.write(`${lines.join('\r\n')}\r\n\r\n`)
+        upRes.pipe(socket)
+      } catch { try { socket.destroy() } catch { /* gone */ } }
+    })
+    upstream.on('error', () => { try { socket.destroy() } catch { /* gone */ } })
+    upstream.end()
+  }
+
   return {
-    start, stop, close, status, proxy, install, isInstalling,
+    start, stop, close, status, install, isInstalling,
     get webUrl() { return webURL },
+    /** URL for the iframe: the GUI's OWN loopback origin, not the DSH one. */
+    get guiUrl() { return guiUrl() },
     get gatewayUrl() { return gatewayURL },
     get binDir() { return binDir },
   }
-}
-
-/** Injected into the official page so its relative URLs go through our mount. */
-function browserBridge(mount) {
-  return `(() => {
-const prefix = ${JSON.stringify(mount)};
-const rewrite = value => {
-  if (typeof value !== 'string' && !(value instanceof URL)) return value;
-  const text = String(value);
-  if (/^(#|data:|blob:|mailto:|javascript:)/i.test(text)) return value;
-  let url; try { url = new URL(text, location.href); } catch { return value; }
-  if (url.origin !== location.origin) return value;
-  if (url.pathname.startsWith(prefix)) return url.pathname + url.search + url.hash;
-  if (url.pathname.startsWith('/api/')) return prefix + url.pathname + url.search + url.hash;
-  if (url.pathname === '/' || url.pathname === '/index.html') return prefix + '/';
-  return value;
-};
-const origFetch = window.fetch;
-window.fetch = function(input, init) {
-  try {
-    if (typeof input === 'string') input = rewrite(input);
-    else if (input instanceof Request) { const u = rewrite(input.url); if (u !== input.url) input = new Request(new URL(u, location.href), input); }
-  } catch { /* fall through with the original input */ }
-  return origFetch.call(this, input, init);
-};
-try { const XO = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function(m, u, ...r) { return XO.call(this, m, rewrite(u), ...r); }; } catch {}
-for (const name of ['EventSource', 'WebSocket']) {
-  try {
-    const Orig = window[name];
-    if (!Orig) continue;
-    window[name] = new Proxy(Orig, { construct(Target, args) { args[0] = rewrite(args[0]); return Reflect.construct(Target, args); } });
-  } catch {}
-}
-for (const [T, p] of [[HTMLScriptElement,'src'],[HTMLLinkElement,'href'],[HTMLImageElement,'src'],[HTMLIFrameElement,'src'],[HTMLAnchorElement,'href'],[HTMLFormElement,'action'],[HTMLSourceElement,'src'],[HTMLMediaElement,'src'],[HTMLVideoElement,'poster'],[HTMLObjectElement,'data']]) {
-  try { const d = Object.getOwnPropertyDescriptor(T.prototype, p); if (d?.set) Object.defineProperty(T.prototype, p, {...d, set(v) { d.set.call(this, rewrite(v)); }}); } catch {}
-}
-for (const name of ['pushState', 'replaceState']) {
-  try { const orig = history[name]; history[name] = function (s, t, u) { return orig.call(this, s, t, u == null ? u : rewrite(u)); }; } catch {}
-}
-const openWindow = window.open;
-try { window.open = function (u, ...a) { return openWindow.call(this, rewrite(u), ...a); }; } catch {}
-const sa = Element.prototype.setAttribute;
-Element.prototype.setAttribute = function(n, v) { return sa.call(this, n, /^(src|href|action|poster|data)$/i.test(n) ? rewrite(v) : v); };
-})();`
 }

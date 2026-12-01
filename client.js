@@ -18,10 +18,159 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    // ---- Localized UI strings ----------------------------------------------
+    // DSH requires visible UI text to go through the Client locale service, so
+    // every string below is registered as a dictionary and read through `t`.
+    // `zh` and `en` are complete; the service falls back to `en` otherwise.
+
+    const LOCALE_NS = 'dsh-magpie'
+
+    const zh = {
+      'panel.title': '模型工作台',
+      'panel.loadModels': '加载模型',
+      'panel.loading': '加载中',
+      'panel.loadModelsHint': '从内置 Magpie 引擎读取模型列表并同步到 DSH（引擎启动时已自动同步一次，可随时手动重新同步）',
+      'panel.details': '插件详情',
+      'panel.checking': '正在检查安装状态。',
+      'panel.starting': '正在启动官方 Magpie 界面。',
+      'panel.startFailed': '无法启动 Magpie 界面，请查看上方错误信息或在插件页检查引擎状态。',
+      'panel.needInstallTitle': 'Magpie 引擎尚未安装',
+      'panel.needInstallDesc': '请点击下方按钮前往插件详情页安装引擎。',
+      'panel.needInstallAction': '安装引擎',
+      'panel.navUnavailable': '未找到插件导航服务。请点击左侧边栏的「插件」，在列表中选择 DSH-Magpie 打开详情页后安装引擎。',
+      'panel.syncDone': '已从内置引擎同步 {fetched} 个模型（新增 {added}，更新 {updated}）',
+      'panel.syncFailed': '加载模型失败：{error}',
+
+      'status.failed': '状态获取失败',
+      'status.installing': '引擎安装中',
+      'status.ready': '引擎运行中',
+      'status.starting': '引擎启动中',
+      'status.stopped': '引擎已停止',
+      'status.error': '引擎状态异常',
+
+      'card.title': 'Magpie 引擎安装与配置',
+      'card.notInstalled': '尚未安装内置 Magpie，请点击下方「安装引擎」按钮，程序将经过 SHA-256 校验。',
+      'card.installed': 'Magpie 引擎已安装',
+      'card.running': '运行中',
+      'card.idle': '已就绪',
+      'card.mirrorLabel': 'GitHub 镜像',
+      'card.mirrorActive': '已生效',
+      'card.mirrorPlaceholder': '默认使用官方 GitHub 地址。示例：https://gh-proxy.com/',
+      'card.mirrorHint': '填写镜像地址前缀，保存后生效。',
+      'card.save': '保存',
+      'card.install': '安装引擎',
+      'card.installing': '正在安装',
+      'card.installDisabled': '引擎已安装，请先卸载引擎再安装',
+      'card.start': '启动引擎',
+      'card.stop': '停止引擎',
+      'card.uninstall': '卸载引擎',
+      'card.uninstallHint': '卸载引擎（保留镜像配置）',
+      'card.duplicateTitle': '检测到 DSH 中已有其他 Magpie 插件。本插件使用完全独立的内置实例（独立配置目录与随机端口），不会与其冲突；请注意避免重复占用磁盘空间：',
+      'card.lastInstallFailed': '上次安装失败：{error}',
+      'card.downloading': '正在下载 Magpie 引擎。',
+      'card.refreshDone': '状态已刷新',
+      'card.refreshFailed': '刷新状态失败：{error}',
+      'card.installStarted': '已开始下载 Magpie 引擎，请稍候。',
+      'card.installSubmitted': '安装任务已提交',
+      'card.installFailed': '安装失败：{error}',
+      'card.mirrorSaved': 'GitHub 镜像已保存',
+      'card.mirrorCleared': '已恢复官方 GitHub 地址',
+      'card.mirrorSaveFailed': '保存镜像失败：{error}',
+      'card.stopping': '正在停止引擎。',
+      'card.startingEngine': '正在启动引擎。',
+      'card.stopped': '引擎已停止',
+      'card.started': '引擎已启动',
+      'card.stopFailed': '停止引擎失败：{error}',
+      'card.startFailed': '启动引擎失败：{error}',
+      'card.uninstalling': '正在卸载 Magpie 引擎。',
+      'card.uninstalled': 'Magpie 引擎已卸载，镜像配置已保留',
+      'card.uninstallFailed': '卸载引擎失败：{error}',
+
+      'dialog.title': '卸载「Magpie 引擎」？',
+      'dialog.desc': '移除引擎程序及其运行数据，保留 GitHub 镜像配置。',
+      'dialog.cancel': '取消',
+      'dialog.confirm': '卸载引擎',
+      'dialog.busy': '卸载中。',
+      'dialog.close': '关闭',
+    }
+
+    const en = {
+      'panel.title': 'Model workbench',
+      'panel.loadModels': 'Load models',
+      'panel.loading': 'Loading',
+      'panel.loadModelsHint': 'Read the model list from the built-in Magpie engine and sync it into DSH. The engine also syncs once on start; re-sync at any time.',
+      'panel.details': 'Bundle details',
+      'panel.checking': 'Checking installation status.',
+      'panel.starting': 'Starting the official Magpie interface.',
+      'panel.startFailed': 'The Magpie interface could not start. See the error above or check the engine status on the bundle page.',
+      'panel.needInstallTitle': 'The Magpie engine is not installed',
+      'panel.needInstallDesc': 'Open the bundle details page to install the engine.',
+      'panel.needInstallAction': 'Install engine',
+      'panel.navUnavailable': 'Plugin navigation is unavailable. Open Plugins from the left sidebar, select DSH-Magpie, and install the engine from its details page.',
+      'panel.syncDone': 'Synced {fetched} models from the built-in engine ({added} added, {updated} updated)',
+      'panel.syncFailed': 'Model sync failed: {error}',
+
+      'status.failed': 'Status unavailable',
+      'status.installing': 'Installing engine',
+      'status.ready': 'Engine running',
+      'status.starting': 'Engine starting',
+      'status.stopped': 'Engine stopped',
+      'status.error': 'Engine error',
+
+      'card.title': 'Magpie engine installation and settings',
+      'card.notInstalled': 'The built-in Magpie is not installed yet. Use Install engine below; the download is verified against SHA-256.',
+      'card.installed': 'Magpie engine installed',
+      'card.running': 'Running',
+      'card.idle': 'Ready',
+      'card.mirrorLabel': 'GitHub mirror',
+      'card.mirrorActive': 'Active',
+      'card.mirrorPlaceholder': 'Official GitHub is used by default. Example: https://gh-proxy.com/',
+      'card.mirrorHint': 'Enter a mirror URL prefix; it takes effect once saved.',
+      'card.save': 'Save',
+      'card.install': 'Install engine',
+      'card.installing': 'Installing',
+      'card.installDisabled': 'The engine is installed; uninstall it before installing again',
+      'card.start': 'Start engine',
+      'card.stop': 'Stop engine',
+      'card.uninstall': 'Uninstall engine',
+      'card.uninstallHint': 'Uninstall the engine (keeps the mirror setting)',
+      'card.duplicateTitle': 'Another Magpie plugin is installed in DSH. This plugin runs a fully separate built-in instance (own config directory, random ports) and will not conflict with it; be aware of the duplicated disk usage:',
+      'card.lastInstallFailed': 'The last installation failed: {error}',
+      'card.downloading': 'Downloading the Magpie engine.',
+      'card.refreshDone': 'Status refreshed',
+      'card.refreshFailed': 'Could not refresh status: {error}',
+      'card.installStarted': 'Downloading the Magpie engine, please wait.',
+      'card.installSubmitted': 'Installation submitted',
+      'card.installFailed': 'Installation failed: {error}',
+      'card.mirrorSaved': 'GitHub mirror saved',
+      'card.mirrorCleared': 'Switched back to the official GitHub address',
+      'card.mirrorSaveFailed': 'Could not save the mirror: {error}',
+      'card.stopping': 'Stopping the engine.',
+      'card.startingEngine': 'Starting the engine.',
+      'card.stopped': 'Engine stopped',
+      'card.started': 'Engine started',
+      'card.stopFailed': 'Could not stop the engine: {error}',
+      'card.startFailed': 'Could not start the engine: {error}',
+      'card.uninstalling': 'Uninstalling the Magpie engine.',
+      'card.uninstalled': 'Magpie engine uninstalled; the mirror setting was kept',
+      'card.uninstallFailed': 'Could not uninstall the engine: {error}',
+
+      'dialog.title': 'Uninstall "Magpie engine"?',
+      'dialog.desc': 'Removes the engine program and its runtime data, keeping the GitHub mirror setting.',
+      'dialog.cancel': 'Cancel',
+      'dialog.confirm': 'Uninstall engine',
+      'dialog.busy': 'Uninstalling.',
+      'dialog.close': 'Close',
+    }
+
     const PANEL_ID = 'magpie-workbench'
     const GUI_API = '/api/dsh-magpie/gui'
     const API_BASE = '/api/dsh-magpie'
     const BUNDLE_NAME = 'dsh-magpie'
+
+    // Bound in apply() from DSH's locale service. Every visible string goes
+    // through `t` so the panel follows the active language.
+    let t = (key) => key
 
     // Set in apply() from DSH's official reflection service. Calling it opens
     // this bundle's detail page directly, in one step.
@@ -127,14 +276,14 @@ window.__ModuleLoader__.load({
     // official glyph until Magpie is actually present. Each state carries a
     // concise label for assistive technology and hover title.
     function sidebarStatus(info, failed) {
-      if (failed || !info || info.ok === false) return { tone: 'dimmed', label: '状态获取失败' }
+      if (failed || !info || info.ok === false) return { tone: 'dimmed', label: t('status.failed') }
       if (!info.installed) return null
-      if (info.install && info.install.installing) return { tone: 'business', pulse: true, label: '引擎安装中' }
+      if (info.install && info.install.installing) return { tone: 'business', pulse: true, label: t('status.installing') }
       const state = info.engineState
-      if (state === 'ready') return { tone: 'success', label: '引擎运行中' }
-      if (state === 'starting') return { tone: 'business', label: '引擎启动中' }
-      if (state === 'stopped') return { tone: 'dimmed', label: '引擎已停止' }
-      return { tone: 'error', label: '引擎状态异常' }
+      if (state === 'ready') return { tone: 'success', label: t('status.ready') }
+      if (state === 'starting') return { tone: 'business', label: t('status.starting') }
+      if (state === 'stopped') return { tone: 'dimmed', label: t('status.stopped') }
+      return { tone: 'error', label: t('status.error') }
     }
 
     function StatusAwareIcon(props) {
@@ -172,7 +321,6 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState(null)
       const [navHint, setNavHint] = React.useState(null)
       const [state, setState] = React.useState('checking') // checking | need-install | starting | ready
-      const navTimers = React.useRef([])
       const [modelsSync, setModelsSync] = React.useState(null) // null | { busy, result, error }
       const modelsToastTimer = React.useRef(null)
 
@@ -192,83 +340,30 @@ window.__ModuleLoader__.load({
         setModelsSync({ busy: true, result: null, error: null })
         try {
           const data = await apiPost('/load-models', {})
-          if (!data.ok) throw new Error(data.error || '模型同步失败')
+          if (!data.ok) throw new Error(data.error || t('panel.syncFailed', { error: '' }))
           notifyModels({
             busy: false,
-            result: `已从内置引擎同步 ${data.fetched} 个模型（新增 ${data.added}，更新 ${data.updated}）`,
+            result: t('panel.syncDone', { fetched: data.fetched, added: data.added, updated: data.updated }),
             error: null,
           })
         } catch (err) {
-          notifyModels({ busy: false, result: null, error: `加载模型失败：${err?.message ?? err}` })
+          notifyModels({ busy: false, result: null, error: t('panel.syncFailed', { error: err?.message ?? err }) })
         }
       }
 
-      React.useEffect(() => () => {
-        navTimers.current.forEach(clearInterval)
-        navTimers.current = []
-      }, [])
-
-      // Navigate to this bundle's own install card. The Plugins page is already
-      // reachable from the left sidebar, so no synthetic shortcut is needed.
-      // DOM lookup is done with short polling because React may mount panels
-      // asynchronously; every step degrades to a clear, manual instruction.
-      function findClickable(parts) {
-        const nodes = Array.from(document.querySelectorAll('button, a, [role="button"], [role="tab"]'))
-        return nodes.find((n) => {
-          const text = `${n.textContent || ''} ${n.getAttribute('aria-label') || ''} ${n.getAttribute('title') || ''}`
-          return parts.some((p) => text.toLowerCase().includes(p.toLowerCase()))
-        }) || null
-      }
-
-      function clickWhenReady(find, timeout, done) {
-        const started = Date.now()
-        const timer = setInterval(() => {
-          const node = find()
-          if (node) {
-            clearInterval(timer)
-            navTimers.current = navTimers.current.filter((t) => t !== timer)
-            try { node.click() } catch { /* fall through to hint */ }
-            done(Boolean(node))
-          } else if (Date.now() - started >= timeout) {
-            clearInterval(timer)
-            navTimers.current = navTimers.current.filter((t) => t !== timer)
-            done(false)
-          }
-        }, 80)
-        navTimers.current.push(timer)
-      }
-
+      // Navigate to this bundle's own install card.
+      // Only the official `pluginNavigation` service is used. The previous
+      // fallback scanned the whole document for buttons whose text contained a
+      // given substring and clicked them; that can hit an unrelated control
+      // (a row whose title reads "卸载 DSH-Magpie", for instance) and DSH's
+      // plugin rules forbid reading another plugin's DOM to estimate placement.
+      // When the service is unavailable the user gets an explicit instruction.
       function openInstallPage() {
-        // Preferred: DSH's own navigation service opens this bundle's detail
-        // page (the install card lives there) in a single step. It is read
-        // optionally, so this returns false when the service is unavailable.
         if (typeof navigateToBundle === 'function' && navigateToBundle(BUNDLE_NAME)) {
           setNavHint(null)
           return
         }
-        // Fallback for builds where the reflection service is unavailable:
-        // open the Plugins panel, then locate this bundle's entry.
-        setNavHint('正在打开插件设置。')
-        clickWhenReady(
-          () => findClickable(['插件', 'Plugins']),
-          4000,
-          (opened) => {
-            if (!opened) {
-              setNavHint('未找到「插件」入口，请点击左侧边栏的「插件」，然后选择 DSH-Magpie。')
-              return
-            }
-            setNavHint('已打开插件页，正在定位 DSH-Magpie。')
-            clickWhenReady(
-              () => findClickable(['DSH-Magpie']),
-              5000,
-              (found) => {
-                setNavHint(found
-                  ? null
-                  : '请在插件列表中找到 DSH-Magpie，打开详情页后安装引擎。')
-              },
-            )
-          },
-        )
+        setNavHint(t('panel.navUnavailable'))
       }
 
       React.useEffect(() => {
@@ -294,7 +389,7 @@ window.__ModuleLoader__.load({
                 setState('ready')
                 void refreshStatus()
               } else {
-                throw new Error(data.error ?? '无法获取 Magpie 界面地址')
+                throw new Error(data.error ?? t('panel.startFailed'))
               }
             })
         }).catch((err) => {
@@ -312,16 +407,16 @@ window.__ModuleLoader__.load({
           h('button', {
             className: btnClass('ghost', 'sm'),
             style: { marginRight: 'auto' },
-            title: '从内置 Magpie 引擎读取模型列表并同步到 DSH（引擎启动时已自动同步一次，可随时手动重新同步）',
+            title: t('panel.loadModelsHint'),
             disabled: Boolean(modelsSync?.busy),
             onClick: onLoadModels,
           }, modelsSync?.busy
-            ? h('span', {}, h(Spinner, { small: true }), '加载中')
-            : '加载模型'),
+            ? h('span', {}, h(Spinner, { small: true }), t('panel.loading'))
+            : t('panel.loadModels')),
           h('button', {
             className: btnClass('ghost', 'sm'),
             onClick: openInstallPage,
-          }, '插件详情'),
+          }, t('panel.details')),
         ),
         modelsSync && !modelsSync.busy
           ? h('div', {
@@ -341,34 +436,35 @@ window.__ModuleLoader__.load({
         url
           ? h('iframe', {
               src: url,
-              title: 'Magpie 模型工作台',
-              // Keep same-origin (the proxy injects auth and the UI needs its
-              // own API calls) but block the iframe from navigating the top
-              // frame or opening popups. `allow-popups-to-escape-sandbox` is
-              // deliberately NOT set: it would let the embedded GUI spawn a
-              // window outside the sandbox, which is exactly what the note
-              // above promises to prevent. Scripts/forms are required for the
-              // official UI to work.
+              title: t('panel.title'),
+              // The GUI is served from its OWN loopback origin, so
+              // `allow-same-origin` only grants access to that origin. It cannot
+              // reach DSH's page, storage or HTTP routes — which is exactly why
+              // the GUI is no longer proxied through the DSH origin.
+              // `allow-same-origin` is required for the UI's own cookie-based
+              // session and its relative-URL asset loads.
+              // `allow-popups-to-escape-sandbox` is deliberately NOT set: it
+              // would let the embedded GUI spawn a window outside the sandbox.
               sandbox: 'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads',
               style: { flex: 1, width: '100%', border: 0, background: 'var(--dsw-alias-bg-base)' },
               allow: 'clipboard-read; clipboard-write; fullscreen',
             })
           : state === 'need-install'
             ? h('div', { className: 'dsh-magpie-center' },
-                h('div', { className: 'dsh-magpie-section__title' }, 'Magpie 引擎尚未安装'),
+                h('div', { className: 'dsh-magpie-section__title' }, t('panel.needInstallTitle')),
                 h('div', { className: 'dsh-magpie-section__desc', style: { maxWidth: '360px' } },
-                  '请点击下方按钮前往插件详情页安装引擎。'),
+                  t('panel.needInstallDesc')),
                 h('button', {
                   className: btnClass('primary', 'md'),
                   style: { marginTop: '4px' },
                   onClick: openInstallPage,
-                }, '安装引擎'),
+                }, t('panel.needInstallAction')),
               )
             : state === 'checking'
-              ? h('div', { className: 'dsh-magpie-center' }, '正在检查安装状态。')
+              ? h('div', { className: 'dsh-magpie-center' }, t('panel.checking'))
               : error
-                ? h('div', { className: 'dsh-magpie-center' }, '无法启动 Magpie 界面，请查看上方错误信息或在插件页检查引擎状态。')
-                : h('div', { className: 'dsh-magpie-center' }, '正在启动官方 Magpie 界面。'),
+                ? h('div', { className: 'dsh-magpie-center' }, t('panel.startFailed'))
+                : h('div', { className: 'dsh-magpie-center' }, t('panel.starting')),
       )
     }
 
@@ -391,7 +487,7 @@ window.__ModuleLoader__.load({
       const percent = ratio === null ? null : Math.round(ratio * 100)
       return h('div', { className: 'dsh-magpie-progress' },
         h('div', { className: 'dsh-magpie-progress__meta' },
-          h('span', {}, '正在下载 Magpie 引擎。'),
+          h('span', {}, t('card.downloading')),
           h('span', {}, ratio === null ? mb(received) : `${percent}%  ${mb(received)} / ${mb(total)}`),
         ),
         h('div', { className: 'dsh-magpie-progress__track' },
@@ -581,9 +677,9 @@ window.__ModuleLoader__.load({
         },
           h('div', { className: 'dsh-magpie-modal__content' },
             h('div', { className: 'dsh-magpie-modal__header' },
-              h('h2', { id: 'dsh-magpie-uninstall-engine-title', className: 'dsh-magpie-modal__title' }, '卸载「Magpie 引擎」？'),
+              h('h2', { id: 'dsh-magpie-uninstall-engine-title', className: 'dsh-magpie-modal__title' }, t('dialog.title')),
               h('button', {
-                type: 'button', className: 'dsh-magpie-modal__close', 'aria-label': '关闭',
+                type: 'button', className: 'dsh-magpie-modal__close', 'aria-label': t('dialog.close'),
                 disabled: busy, onClick: onCancel,
                 dangerouslySetInnerHTML: {
                   __html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
@@ -591,17 +687,17 @@ window.__ModuleLoader__.load({
               }),
             ),
             h('p', { id: 'dsh-magpie-uninstall-engine-desc', className: 'dsh-magpie-modal__desc' },
-              '移除引擎程序及其运行数据，保留 GitHub 镜像配置。'),
+              t('dialog.desc')),
           ),
           h('div', { className: 'dsh-magpie-modal__footer' },
             h('button', {
               ref: cancelRef, className: btnClass('outline', 'md'),
               disabled: busy, onClick: onCancel,
-            }, '取消'),
+            }, t('dialog.cancel')),
             h('button', {
               className: btnClass('primary', 'md') + ' dsh-magpie-modal__confirm',
               disabled: busy, onClick: onConfirm,
-            }, busy ? h('span', {}, h(Spinner, { small: true }), '卸载中。') : '卸载引擎'),
+            }, busy ? h('span', {}, h(Spinner, { small: true }), t('dialog.busy')) : t('dialog.confirm')),
           )
         )
       )
@@ -626,11 +722,11 @@ window.__ModuleLoader__.load({
         h(CheckIcon),
         h('div', { className: 'dsh-magpie-status__body' },
           h('div', { className: 'dsh-magpie-status__head' },
-            h('span', { className: 'dsh-magpie-status__title' }, 'Magpie 引擎已安装'),
+            h('span', { className: 'dsh-magpie-status__title' }, t('card.installed')),
             h('span', {
               className: 'dsh-magpie-tag',
               'data-tone': running ? 'success' : 'neutral',
-            }, running ? '运行中' : '已就绪'),
+            }, running ? t('card.running') : t('card.idle')),
           ),
           h('div', { className: 'dsh-magpie-status__meta' },
             h('code', { className: 'dsh-magpie-status__code' }, info.binaryName || 'magpie'),
@@ -666,10 +762,10 @@ window.__ModuleLoader__.load({
           // Silent polling during install must not clobber an address the user
           // is currently typing into the input.
           if (!silent) setMirror(data.settings?.mirror || '')
-          if (!silent) notify('info', '状态已刷新')
+          if (!silent) notify('info', t('card.refreshDone'))
           return data
         }).catch((err) => {
-          if (!silent) notify('error', `刷新状态失败：${err?.message ?? err}`)
+          if (!silent) notify('error', t('card.refreshFailed', { error: err?.message ?? err }))
           // Silent polling must not produce unhandled rejections.
           return null
         })
@@ -705,15 +801,15 @@ window.__ModuleLoader__.load({
 
       async function onInstall() {
         await withAction('install', async () => {
-          notify('info', '已开始下载 Magpie 引擎，请稍候。')
+          notify('info', t('card.installStarted'))
           try {
             const data = await apiPost('/install', {})
             if (!data.ok) throw new Error(data.error || 'install request failed')
             await refresh({ silent: true })
             await refreshStatus()
-            notify('success', '安装任务已提交')
+            notify('success', t('card.installSubmitted'))
           } catch (err) {
-            notify('error', `安装失败：${err?.message ?? err}`)
+            notify('error', t('card.installFailed', { error: err?.message ?? err }))
           }
         })
       }
@@ -724,9 +820,9 @@ window.__ModuleLoader__.load({
             const data = await apiPost('/install/config', { mirror })
             if (!data.ok) throw new Error(data.error || 'save failed')
             await refresh({ silent: true })
-            notify('success', mirror ? 'GitHub 镜像已保存' : '已恢复官方 GitHub 地址')
+            notify('success', mirror ? t('card.mirrorSaved') : t('card.mirrorCleared'))
           } catch (err) {
-            notify('error', `保存镜像失败：${err?.message ?? err}`)
+            notify('error', t('card.mirrorSaveFailed', { error: err?.message ?? err }))
           }
         })
       }
@@ -735,7 +831,7 @@ window.__ModuleLoader__.load({
         await withAction('engine', async () => {
           const stopping = info?.engineState === 'ready'
           const action = stopping ? 'stop' : 'start'
-          notify('info', stopping ? '正在停止引擎。' : '正在启动引擎。')
+          notify('info', stopping ? t('card.stopping') : t('card.startingEngine'))
           // Publish the transient state immediately so the sidebar dot reflects
           // the operation even when start/stop completes within milliseconds.
           publishTransient(stopping ? 'stopped' : 'starting')
@@ -743,10 +839,10 @@ window.__ModuleLoader__.load({
             const data = await apiPost(`/${action}`, {})
             if (!data.ok) throw new Error(data.error || `${action} failed`)
             await refresh({ silent: true })
-            notify('success', stopping ? '引擎已停止' : '引擎已启动')
+            notify('success', stopping ? t('card.stopped') : t('card.started'))
           } catch (err) {
             await refreshStatus()
-            notify('error', `${stopping ? '停止' : '启动'}引擎失败：${err?.message ?? err}`)
+            notify('error', (stopping ? t('card.stopFailed', { error: err?.message ?? err }) : t('card.startFailed', { error: err?.message ?? err })))
           }
         })
       }
@@ -758,15 +854,15 @@ window.__ModuleLoader__.load({
       async function doUninstallEngine() {
         setConfirmUninstall(false)
         await withAction('uninstall-engine', async () => {
-          notify('info', '正在卸载 Magpie 引擎。')
+          notify('info', t('card.uninstalling'))
           try {
             const data = await apiPost('/uninstall-engine', {})
             if (!data.ok) throw new Error(data.error || 'uninstall engine failed')
             await refresh({ silent: true })
             await refreshStatus()
-            notify('success', 'Magpie 引擎已卸载，镜像配置已保留')
+            notify('success', t('card.uninstalled'))
           } catch (err) {
-            notify('error', `卸载引擎失败：${err?.message ?? err}`)
+            notify('error', t('card.uninstallFailed', { error: err?.message ?? err }))
           }
         })
       }
@@ -784,18 +880,18 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'dsh-magpie-section' },
         h(Styles),
-        h('div', { className: 'dsh-magpie-section__title' }, 'Magpie 引擎安装与配置'),
+        h('div', { className: 'dsh-magpie-section__title' }, t('card.title')),
 
         // 已安装：有层次的状态卡片；未安装：简短说明
         installed
           ? h(InstalledStatus, { info })
           : h('div', { className: 'dsh-magpie-section__desc' },
-              '尚未安装内置 Magpie，请点击下方「安装引擎」按钮，程序将经过 SHA-256 校验。'),
+              t('card.notInstalled')),
 
         // duplicate detection — only other Magpie plugins inside DSH.
         info?.detection?.hasDuplicate
           ? h('div', { className: 'dsh-magpie-notice', 'data-tone': 'warning' },
-              h('div', {}, '检测到 DSH 中已有其他 Magpie 插件。本插件使用完全独立的内置实例（独立配置目录与随机端口），不会与其冲突；请注意避免重复占用磁盘空间：'),
+              h('div', {}, t('card.duplicateTitle')),
               h('ul', { className: 'dsh-magpie-list' },
                 info.detection.duplicates.map((d, i) =>
                   h('li', { key: i }, `${d.name}${d.detail ? ` — ${d.detail}` : ''}${d.path ? ` (${d.path})` : ''}`)
@@ -806,7 +902,7 @@ window.__ModuleLoader__.load({
 
         // install error / last result
         info?.install?.error
-          ? h('div', { className: 'dsh-magpie-notice', 'data-tone': 'error' }, `上次安装失败：${info.install.error}`)
+          ? h('div', { className: 'dsh-magpie-notice', 'data-tone': 'error' }, t('card.lastInstallFailed', { error: info.install.error }))
           : null,
         installing
           ? h(DownloadProgress, { progress })
@@ -815,9 +911,9 @@ window.__ModuleLoader__.load({
         // mirror config
         h('div', { className: 'dsh-magpie-field' },
           h('div', { className: 'dsh-magpie-row' },
-            h('span', { className: 'dsh-magpie-field__label' }, 'GitHub 镜像'),
+            h('span', { className: 'dsh-magpie-field__label' }, t('card.mirrorLabel')),
             (info?.settings?.mirror)
-              ? h('span', { className: 'dsh-magpie-tag', 'data-tone': 'success' }, '已生效')
+              ? h('span', { className: 'dsh-magpie-tag', 'data-tone': 'success' }, t('card.mirrorActive'))
               : null,
           ),
           h('div', { className: 'dsh-magpie-row' },
@@ -826,16 +922,16 @@ window.__ModuleLoader__.load({
               className: 'dsh-magpie-field__input',
               style: { flex: '1 1 320px', minWidth: '220px', width: 'auto' },
               value: mirror,
-              placeholder: '默认使用官方 GitHub 地址。示例：https://gh-proxy.com/',
+              placeholder: t('card.mirrorPlaceholder'),
               onChange: (e) => setMirror(e.target.value),
               onKeyDown: (e) => { if (e.key === 'Enter' && !busy) void onSave() },
             }),
             h('button', {
               className: btnClass('outline', 'md'),
               style: dim('save'), disabled: Boolean(busy), onClick: onSave,
-            }, btnContent('save', '保存')),
+            }, btnContent('save', t('card.save'))),
           ),
-          h('div', { className: 'dsh-magpie-field__hint' }, '填写镜像地址前缀，保存后生效。'),
+          h('div', { className: 'dsh-magpie-field__hint' }, t('card.mirrorHint')),
         ),
 
         // actions
@@ -843,20 +939,20 @@ window.__ModuleLoader__.load({
           h('button', {
             className: btnClass('primary', 'md'),
             style: dim('install'), disabled: Boolean(busy) || installing || installed, onClick: onInstall,
-            title: installed ? '引擎已安装，请先卸载引擎再安装' : undefined,
-          }, btnContent('install', installing ? '正在安装' : '安装引擎')),
+            title: installed ? t('card.installDisabled') : undefined,
+          }, btnContent('install', installing ? t('card.installing') : t('card.install'))),
           h('button', {
             className: btnClass('outline', 'md'),
             style: dim('engine'), disabled: Boolean(busy) || !installed, onClick: onToggleEngine,
-          }, btnContent('engine', info?.engineState === 'ready' ? '停止引擎' : '启动引擎')),
+          }, btnContent('engine', info?.engineState === 'ready' ? t('card.stop') : t('card.start'))),
           h('button', {
             className: btnClass('outline', 'md', 'danger'),
             style: dim('uninstall-engine'), disabled: Boolean(busy) || !installed,
-            'aria-label': '卸载 Magpie 引擎', onClick: onUninstallEngine,
-            title: '卸载引擎（保留镜像配置）',
+            'aria-label': t('card.uninstall'), onClick: onUninstallEngine,
+            title: t('card.uninstallHint'),
           }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
             h(TrashIcon, { size: 14 }),
-            btnContent('uninstall-engine', '卸载引擎'),
+            btnContent('uninstall-engine', t('card.uninstall')),
           )),
         ),
 
@@ -879,8 +975,14 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'locale'],
       apply(ctx) {
+        // Register this plugin's dictionaries, then bind a translator. The
+        // service re-reads the active locale on every projection, so the panel
+        // follows a language switch without re-registering.
+        ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'dsh-magpie: dictionaries')
+        t = ctx.locale.bind(LOCALE_NS)
+
         // DSH exposes an official navigation service from the Plugins panel.
         // It is provided only while that panel is mounted AND the current peer
         // may call `pluginManager/listBundles`, so declaring it in `inject`
@@ -903,7 +1005,7 @@ window.__ModuleLoader__.load({
         // Left sidebar entry.
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register(
-            { name: 'sidebar.panellist', id: PANEL_ID, order: 8, label: '模型工作台' },
+            { name: 'sidebar.panellist', id: PANEL_ID, order: 8, label: () => t('panel.title') },
             StatusAwareIcon,
           ),
         )

@@ -2,24 +2,25 @@
   "name": "dsh-magpie",
   "version": "1.0.0",
   "type": "module",
-  "description": "Embed the official Magpie Web GUI in DeepSeek Harness with manual install, permanent GitHub mirror config, in-DSH duplicate detection and gateway model registration; bundle removal follows DSH's official plugin lifecycle",
+  "description": "Embed the official Magpie Web GUI in DeepSeek Harness from its own isolated loopback origin, with manual SHA256-verified install, permanent GitHub mirror config, in-DSH duplicate detection and gateway model registration; bundle removal follows DSH's official plugin lifecycle",
   "author": "MuChen969",
-  "license": "UNLICENSED",
-  "homepage": "https://github.com/MuChen969/DSH-Magpie#readme",
+  "license": "MIT",
+  "homepage": "https://github.com/muchen969/dsh-magpie#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/MuChen969/DSH-Magpie.git"
+    "url": "git+https://github.com/muchen969/dsh-magpie.git"
   },
   "bugs": {
-    "url": "https://github.com/MuChen969/DSH-Magpie/issues"
+    "url": "https://github.com/muchen969/dsh-magpie/issues"
   },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
   },
-  "files": ["index.js", "magpie-engine.js", "client.js", "cordis.patch.yml", "locale/*.json", "docs", "icon.svg", "README.md", "README.en.md"],
+  "files": ["index.js", "magpie-engine.js", "client.js", "cordis.patch.yml", "locale/*.json", "docs", "icon.svg", "README.md", "README.en.md", "LICENSE"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
