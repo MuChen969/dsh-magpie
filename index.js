@@ -64,7 +64,7 @@ const DEFAULT_SETTINGS = {
 }
 
 // Only these keys are persisted/exposed. Keeps the settings file free of
-// abandoned fields (e.g. the old `autoStart`, which is not implemented).
+// abandoned fields from earlier versions.
 // `previousMagpieProvider` is a one-time snapshot of the user's own
 // `llm-pi-ai.providers.magpie` route taken before this plugin first rewrote
 // it, so a genuine uninstall can restore it rather than leave a dead route.
@@ -183,6 +183,9 @@ export function apply(ctx) {
   const migration = migrateLegacyData(ctx.logger).catch((error) => {
     ctx.logger?.warn?.(`[dsh-magpie] legacy data migration failed: ${String(error?.message ?? error)}`)
   })
+  // One shared promise for the initial settings load. Routes that need settings
+  // await this instead of racing the async load and reading defaults.
+  const settingsReady = migration.then(() => loadSettings())
 
   // ---- Settings persistence (mirror, etc.) --------------------------------
   let settings = { ...DEFAULT_SETTINGS }
@@ -193,6 +196,10 @@ export function apply(ctx) {
   // while the load is async, so a request can genuinely arrive first.
   let settingsLoaded = false
   let saveQueue = Promise.resolve()
+  // Set by the disposer before it tears anything down. The fire-and-forget
+  // autostart chain checks it after every await so a late start() cannot
+  // resurrect the engine once DSH has begun unloading this plugin.
+  let disposed = false
 
   async function loadSettings() {
     const { readFile, unlink } = await import('node:fs/promises')
@@ -470,6 +477,10 @@ export function apply(ctx) {
   let operationEpoch = 0
   function bumpEpoch() {
     operationEpoch++
+    // An epoch bump always means the engine identity changed (start/stop/reset/
+    // install/uninstall). Fold the auto-sync generation bump in here so no call
+    // site can forget it: a restarted process on a recycled port still re-syncs.
+    bumpEngineGeneration()
     return operationEpoch
   }
   function epochChanged(epoch) {
@@ -775,19 +786,30 @@ export function apply(ctx) {
   // Automatically sync once after the engine becomes ready. The built-in
   // gateway uses a random loopback port that changes on every start/restart,
   // so sync is needed both to refresh the catalogue and to update `baseURL`.
-  // Deduplicate by gateway URL: consecutive start() calls that reuse an
-  // already-ready engine must not trigger repeated syncs. A failed auto-sync
-  // clears the marker so a later start can retry.
-  let autoSyncedGateway = null
+  // Consecutive calls that reuse an already-ready engine must not trigger
+  // repeated syncs. The marker used to be the gateway URL, but a recycled port
+  // could give a NEW process the same URL and skip a needed sync; instead use
+  // an identity token that is replaced whenever the engine generation changes.
+  // A failed auto-sync clears the token so a later start can retry.
+  let autoSyncedToken = null
+  let engineGeneration = 0
+  function bumpEngineGeneration() {
+    engineGeneration++
+    autoSyncedToken = null
+  }
   function autoSyncAfterStart() {
     const s = engine.status()
     if (s.state !== 'ready' || !s.gatewayUrl) return
-    if (autoSyncedGateway === s.gatewayUrl) return
-    autoSyncedGateway = s.gatewayUrl
+    // One token per engine generation: all callers for the same live process
+    // collapse to one sync, but a restarted process (even on a recycled port)
+    // gets a fresh generation and therefore a fresh sync.
+    const token = `${engineGeneration}:${s.gatewayUrl}`
+    if (autoSyncedToken === token) return
+    autoSyncedToken = token
     void syncModelsFromEngine().then((result) => {
       ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.fetched} models after engine start (${s.gatewayUrl})`)
     }).catch((error) => {
-      if (autoSyncedGateway === s.gatewayUrl) autoSyncedGateway = null
+      if (autoSyncedToken === token) autoSyncedToken = null
       ctx.logger?.warn?.(`[dsh-magpie] auto model sync after engine start failed: ${String(error?.message ?? error)}`)
     })
   }
@@ -837,6 +859,10 @@ export function apply(ctx) {
     path: '/api/dsh-magpie/install/config',
     handler: async (req, res) => {
       if (!admit(req, res)) return
+      // Wait for the initial load: without this a save racing migration writes
+      // over defaults, and a GET can report the default mirror as if it were
+      // the user's configured value.
+      try { await settingsReady } catch { /* load errors are already logged */ }
       if (req.method === 'GET' || req.method === 'HEAD') {
         return sendJson(res, 200, { ok: true, settings: { mirror: settings.mirror } })
       }
@@ -870,12 +896,16 @@ export function apply(ctx) {
         return sendJson(res, code, { ok: false, error: String(error?.message ?? error) })
       }
       const mirror = body.mirror === undefined ? undefined : normalizeMirror(body.mirror)
+      // engine.install falls back to settings.mirror when no mirror is supplied,
+      // so the initial load must settle first or the user's mirror is bypassed.
+      try { await settingsReady } catch { /* load errors are already logged */ }
+      if (disposed) return sendJson(res, 503, { ok: false, error: 'plugin is shutting down' })
       const epoch = operationEpoch
       // Fire-and-forget: the UI polls /install/status for progress.
       void engine.install({ mirror }).then((result) => {
         // A reset or newer install may have started while the download was in
         // flight; its epoch bump wins, so we must not apply stale results.
-        if (epoch !== operationEpoch) return
+        if (disposed || epoch !== operationEpoch) return
         bumpEpoch()
         ctx.logger?.info?.(`[dsh-magpie] manual install finished: ${result.tag}`)
         // install() restarts a previously running engine; sync against the
@@ -1058,7 +1088,7 @@ export function apply(ctx) {
     })
   }
 
-  // Load settings, then bring the engine up automatically on every DSH start.
+  // Bring the engine up automatically on every DSH start.
   //
   // The gateway binds a random loopback port in this process, so a `magpie`
   // provider left over from a previous run points at a dead endpoint until it
@@ -1066,23 +1096,29 @@ export function apply(ctx) {
   // to the 5 s shutdown budget — is reliable. A binary that is not installed
   // yet is simply skipped: we never download anything without an explicit user
   // action.
-  void migration.then(async () => {
-    await loadSettings()
+  //
+  // Every await is followed by a `disposed` check: without it, a start() that
+  // was still booting when DSH disposed this plugin could spawn a child after
+  // teardown finished and leave an orphan holding ports and data files.
+  void settingsReady.then(async () => {
+    if (disposed) return
     if (!managedBinaryInfo(DATA_DIR).exists) {
       ctx.logger?.info?.('[dsh-magpie] engine not installed; skipping automatic start')
       return
     }
     try {
       const s = await engine.start()
+      if (disposed) return
+      bumpEpoch()
       if (s.state === 'ready') autoSyncAfterStart()
       else ctx.logger?.warn?.(`[dsh-magpie] automatic engine start ended in state=${s.state}: ${s.error ?? ''}`)
     } catch (error) {
       // A failed autostart must not prevent activation: the user can still start
       // it manually from the workbench or the bundle page.
-      ctx.logger?.warn?.(`[dsh-magpie] automatic engine start failed: ${String(error?.message ?? error)}`)
+      if (!disposed) ctx.logger?.warn?.(`[dsh-magpie] automatic engine start failed: ${String(error?.message ?? error)}`)
     }
   }).catch((error) => {
-    ctx.logger?.warn?.(`[dsh-magpie] settings load failed: ${String(error?.message ?? error)}`)
+    if (!disposed) ctx.logger?.warn?.(`[dsh-magpie] settings load failed: ${String(error?.message ?? error)}`)
   })
 
   // DSH's official plugin contract: apply() returns a disposer that DSH calls
@@ -1093,11 +1129,15 @@ export function apply(ctx) {
   // 'settled' phase arrives only after pnpm has finished the uninstall.
   //
   // The disposer is ASYNC on purpose: DSH awaits the value returned here, so
-  // returning the stop() promise keeps the child alive only until it has
-  // actually exited. A synchronous `void engine.stop()` let teardown finish
-  // while taskkill was still polling, which left an orphaned engine holding its
-  // ports and data directory across disable/HMR/update and on DSH shutdown.
+  // the child is gone before teardown resolves. It uses close() rather than
+  // stop() because close() first sets the engine's `closed` flag, which makes
+  // assertOpen() reject any late start() — essential now that activation kicks
+  // off a fire-and-forget autostart. Marking `disposed` here closes the same
+  // door on the Host side, after every await in that chain.
   return async () => {
+    // Set before any await so an in-flight autostart observes it at its next
+    // check, and no new autostart can begin after this point.
+    disposed = true
     for (const disposer of disposers) disposer()
     // The disposer runs during the remove phase, BEFORE the settled event is
     // emitted. While a removal is pending (or a deferred purge is scheduled)
@@ -1107,12 +1147,8 @@ export function apply(ctx) {
     // listener on the root context.
     if (!removeStarted && !purgeTimer) disposeUninstallEvents()
     invalidateDuplicateCache()
-    try {
-      await engine.stop()
-    } catch (error) {
-      // Never let a failed kill reject the teardown: DSH would report a broken
-      // disposal for a plugin that has otherwise released everything it owns.
-      ctx.logger?.warn?.(`[dsh-magpie] engine stop during disposal failed: ${String(error?.message ?? error)}`)
-    }
+    // close() is best-effort (it swallows a failed kill) so teardown never
+    // rejects, but it does set `closed` synchronously before awaiting the stop.
+    await engine.close()
   }
 }

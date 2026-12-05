@@ -26,6 +26,12 @@ window.__ModuleLoader__.load({
     const LOCALE_NS = 'dsh-magpie'
 
     const zh = {
+      'error.statusFailed': '状态获取失败',
+      'error.installRequestFailed': '安装请求失败',
+      'error.saveFailed': '保存失败',
+      'error.startFailed': '启动引擎失败',
+      'error.stopFailed': '停止引擎失败',
+      'error.uninstallFailed': '卸载引擎失败',
       'panel.title': '模型工作台',
       'panel.loadModels': '加载模型',
       'panel.loading': '加载中',
@@ -95,6 +101,12 @@ window.__ModuleLoader__.load({
     }
 
     const en = {
+      'error.statusFailed': 'Status unavailable',
+      'error.installRequestFailed': 'Install request failed',
+      'error.saveFailed': 'Save failed',
+      'error.startFailed': 'Could not start the engine',
+      'error.stopFailed': 'Could not stop the engine',
+      'error.uninstallFailed': 'Could not uninstall the engine',
       'panel.title': 'Model workbench',
       'panel.loadModels': 'Load models',
       'panel.loading': 'Loading',
@@ -372,7 +384,7 @@ window.__ModuleLoader__.load({
         apiGet('/install/status').then((info) => {
           if (!alive) return
           publishStatus(info, !info || info.ok === false)
-          if (!info.ok) throw new Error(info.error || 'status failed')
+          if (!info.ok) throw new Error(info.error || t('error.statusFailed'))
           if (!info.installed) {
             setState('need-install')
             return
@@ -758,7 +770,7 @@ window.__ModuleLoader__.load({
       function refresh(options = {}) {
         const { silent = false } = options
         return apiGet('/install/status').then((data) => {
-          if (!data.ok) throw new Error(data.error || 'status failed')
+          if (!data.ok) throw new Error(data.error || t('error.statusFailed'))
           setInfo(data)
           publishStatus(data, false)
           // Only sync the mirror field for user-triggered/initial refreshes.
@@ -781,7 +793,7 @@ window.__ModuleLoader__.load({
           if (data.ok) {
             setInfo(data)
             setMirror(data.settings?.mirror || '')
-          } else notify('error', data.error || 'status failed')
+          } else notify('error', data.error || t('error.statusFailed'))
         }).catch((err) => { if (alive) notify('error', String(err?.message ?? err)) })
         return () => { alive = false }
       }, [])
@@ -807,7 +819,7 @@ window.__ModuleLoader__.load({
           notify('info', t('card.installStarted'))
           try {
             const data = await apiPost('/install', {})
-            if (!data.ok) throw new Error(data.error || 'install request failed')
+            if (!data.ok) throw new Error(data.error || t('error.installRequestFailed'))
             await refresh({ silent: true })
             await refreshStatus()
             notify('success', t('card.installSubmitted'))
@@ -821,7 +833,7 @@ window.__ModuleLoader__.load({
         await withAction('save', async () => {
           try {
             const data = await apiPost('/install/config', { mirror })
-            if (!data.ok) throw new Error(data.error || 'save failed')
+            if (!data.ok) throw new Error(data.error || t('error.saveFailed'))
             await refresh({ silent: true })
             notify('success', mirror ? t('card.mirrorSaved') : t('card.mirrorCleared'))
           } catch (err) {
@@ -840,7 +852,7 @@ window.__ModuleLoader__.load({
           publishTransient(stopping ? 'stopped' : 'starting')
           try {
             const data = await apiPost(`/${action}`, {})
-            if (!data.ok) throw new Error(data.error || `${action} failed`)
+            if (!data.ok) throw new Error(data.error || t(action === 'stop' ? 'error.stopFailed' : 'error.startFailed'))
             await refresh({ silent: true })
             notify('success', stopping ? t('card.stopped') : t('card.started'))
           } catch (err) {
@@ -860,7 +872,7 @@ window.__ModuleLoader__.load({
           notify('info', t('card.uninstalling'))
           try {
             const data = await apiPost('/uninstall-engine', {})
-            if (!data.ok) throw new Error(data.error || 'uninstall engine failed')
+            if (!data.ok) throw new Error(data.error || t('error.uninstallFailed'))
             await refresh({ silent: true })
             await refreshStatus()
             notify('success', t('card.uninstalled'))
@@ -990,8 +1002,9 @@ window.__ModuleLoader__.load({
         // It is provided only while that panel is mounted AND the current peer
         // may call `pluginManager/listBundles`, so declaring it in `inject`
         // would keep this plugin pending on a page without access. Read it
-        // optionally at call time instead; `openInstallPage` already falls
-        // back to DOM navigation when it is absent.
+        // optionally at call time instead; when it is absent `openInstallPage`
+        // shows an explicit localized instruction instead of guessing at the
+        // Plugin Manager's DOM.
         const readNavigation = () => {
           try {
             return ctx.get('pluginNavigation') ?? null

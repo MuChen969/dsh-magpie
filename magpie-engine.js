@@ -14,10 +14,7 @@
 
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import {
-  existsSync, readFileSync, createReadStream, mkdirSync, writeFileSync,
-  readdirSync, statSync,
-} from 'node:fs'
+import { existsSync, readFileSync, createReadStream, readdirSync } from 'node:fs'
 import { promises as fsp } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'

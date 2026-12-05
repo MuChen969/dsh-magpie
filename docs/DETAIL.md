@@ -5,7 +5,7 @@
 > 在 DeepSeek Harness 侧边栏嵌入官方 Magpie 模型管理界面。
 
 [![DSH Web Plugin](https://img.shields.io/badge/DSH-Web%20Plugin-2563eb.svg)](https://github.com/MuChen969/dsh-magpie)
-[![version](https://img.shields.io/badge/version-v1.0.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
+[![version](https://img.shields.io/badge/version-v1.0.1-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](#许可)
 
 🌏 [简体中文](README.md) · [English](README.en.md)
@@ -25,7 +25,6 @@
 | **🔁 可配置 GitHub 镜像** | 可填写自定义镜像前缀加速二进制下载，保存后永久生效；出于安全，发布元数据与校验和始终走官方 GitHub。 |
 | **🔍 重复安装检测** | 仅检测 DSH 内的其他 Magpie 插件并给出提示，避免重复占用资源。 |
 | **🧩 独立内置实例** | 引擎运行在 DSH 管理的私有目录，端口随机分配，不调用、不干扰本机外部安装的 Magpie。 |
-| **🔒 独立内置实例** | 引擎运行在 DSH 管理的私有目录，端口随机分配，不调用、不干扰本机外部安装的 Magpie。 |
 | **⚡ 随 DSH 自动启动** | 引擎已安装时，每次 DSH 启动都会自动启动引擎并同步模型，确保模型路由始终指向当前网关；未安装时跳过（不会自动下载）。也可手动启停，或打开模型工作台时按需启动。 |
 | **🔄 自动同步 + 手动加载模型** | **每次启动引擎后自动同步一次**：从内置引擎拉取模型列表合并到 DSH 的 `magpie` provider，并把 `baseURL` 指向当前网关（端口随机、每次启动会变）。工作台工具栏左侧「加载模型」按钮可随时手动重新同步。合并策略为新增缺失、刷新同名、保留其它模型。**全新安装时若 `magpie` provider 尚不存在，会直接创建**；若你已自行配置过该 provider，插件只更新 `baseURL`，保留你的 `apiKeyEnv` 与其它字段。 |
 | **🗑️ 手动卸载引擎** | 插件详情页提供「卸载引擎」按钮：删除引擎二进制与私有数据，**保留** GitHub 镜像配置；卸载后可再次点击「安装引擎」重新安装。 |
@@ -89,7 +88,8 @@
 | `POST /api/dsh-magpie/install` | 手动触发下载安装（异步，轮询 status 查看进度） |
 | `POST /api/dsh-magpie/uninstall-engine` | 手动卸载引擎：删除引擎二进制与私有数据，**保留** GitHub 镜像配置 |
 | `GET /api/dsh-magpie/status` | 引擎状态 |
-| `GET /api/dsh-magpie/gui` | 获取 GUI 地址（引擎自身的回环来源），必要时按需启动 |
+| `GET /api/dsh-magpie/gui` | 获取 DSH 来源下的 GUI 挂载地址（`/api/dsh-magpie/ui/`），必要时按需启动 |
+| `GET /api/dsh-magpie/ui/*` | 官方 Magpie GUI 的反向代理（页面、脚本、样式与接口） |
 | `POST /api/dsh-magpie/start` / `stop` / `reset` | 启动 / 停止 / 重置引擎 |
 | `POST /api/dsh-magpie/load-models` | 手动从内置引擎拉取模型列表并合并同步到 DSH 的 `magpie` provider（仅调用时执行） |
 
@@ -113,7 +113,7 @@
 ```
 DSH-Magpie/
 ├── index.js               # Host 端：路由、安装配置、引擎生命周期、模型同步（load-models）
-├── magpie-engine.js       # 引擎：二进制下载校验、进程管理、独立 GUI 来源的反向代理、重复检测
+├── magpie-engine.js       # 引擎：二进制下载校验、进程管理、DSH 来源下的 GUI 反向代理、重复检测
 ├── client.js              # Client 端：侧边栏入口、iframe 面板、插件页安装/配置卡片、工具栏「加载模型」
 ├── cordis.patch.yml       # DSH Loader 补丁
 ├── locale/                # 中英文显示元数据
