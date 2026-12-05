@@ -6,7 +6,7 @@
 
 [![DSH Web Plugin](https://img.shields.io/badge/DSH-Web%20Plugin-2563eb.svg)](https://github.com/MuChen969/dsh-magpie)
 [![version](https://img.shields.io/badge/version-v1.0.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
-[![license](https://img.shields.io/badge/license-UNLICENSED-lightgrey.svg)](#license)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
 🌏 [简体中文](README.md) · [English](README.en.md)
 
@@ -25,7 +25,7 @@ Add a **Model workbench** entry to the DSH sidebar. Clicking it shows the offici
 | **🔁 Configurable GitHub mirror** | Set a custom mirror prefix to speed up binary downloads; saved permanently. For security, release metadata and checksums always come from official GitHub. |
 | **🔍 Duplicate detection** | Detects only other Magpie plugins inside DSH and warns you, avoiding duplicated resources. |
 | **🧩 Self-contained instance** | The engine runs in a DSH-managed private directory with random ports; it never calls or interferes with an external Magpie installation. |
-| **🔒 Isolated origin** | The official GUI is served from its own loopback origin (127.0.0.1:<random port>), **not through the DSH origin**. Embedded scripts can therefore only reach that origin and cannot read DSH's page, storage or HTTP routes. |
+| **🔒 Self-contained instance** | The engine runs in a DSH-managed private directory with random ports; it never calls or interferes with an external Magpie installation. |
 | **⚡ On-demand start/stop** | Start or stop manually, or start automatically when opening the workbench; no autostart with DSH. |
 | **🔄 Auto sync + manual model loading** | The engine **automatically syncs once after every start**: it pulls the model list from the built-in gateway, merges it into DSH's `magpie` provider and points `baseURL` at the current gateway (the random port changes on each restart). A **Load models** button on the left of the workbench toolbar re-syncs at any time. The merge keeps unrelated models, adds missing ones, and refreshes metadata of existing ids. **A provider that does not exist yet is created**; if you configured one yourself, only `baseURL` is updated and your `apiKeyEnv` and other fields are preserved. |
 | **🗑️ Manual engine uninstall** | An "Uninstall engine" button on the plugin detail page removes the engine binary and private data, while **keeping** the GitHub mirror config; click **Install engine** again to reinstall. |
@@ -37,9 +37,12 @@ The plugin UI follows DSH's official design language: controls use host theme to
 
 The embedded official GUI is a **third-party executable downloaded from GitHub**. This plugin:
 
-- verifies the binary against the official `SHA256SUMS` twice (after download and again after it lands on disk) and refuses it on mismatch;
-- passes the child process only 14 platform-essential environment variables, never DSH credentials;
-- serves the GUI pages from its own **isolated loopback origin**, with a plugin-imposed CSP whose `frame-ancestors` admits only the DSH page — so GUI scripts cannot reach DSH storage or routes.
+- verifies the binary against the official `SHA256SUMS` twice (after download and again after it lands on disk) and refuses it on mismatch; release metadata and checksums always come from official GitHub, so a mirror cannot influence the result;
+- passes the child process only 15 platform-essential environment variables, never DSH credentials;
+- only downloads from public hosts: a mirror hostname is resolved first and refused when it points at a loopback, private, link-local or cloud-metadata address, and redirects may only go to GitHub-owned hosts;
+- accepts only loopback Host and same-origin `Sec-Fetch-Site`/`Origin` on every plugin HTTP route; cross-site requests get 403.
+
+**Known limitation**: the official GUI is served from the DSH origin itself (mounted at `/api/dsh-magpie/ui`), so the embedded third-party page shares DSH's origin and can technically read DSH browser storage and call DSH HTTP routes. This is not an oversight: serving the GUI from its own loopback origin gave real origin isolation, but it rendered the iframe blank inside DSH's Electron window (reproducible across three restarts), so it had to be reverted. To reduce the risk, the leftover proxy from that design has been removed, the routes keep loopback and same-origin checks, and the plugin never treats the GUI as trusted.
 
 Note that a SHA-256 check proves the binary matches the official release; it does **not** prove the program is free of bugs or malicious behavior. Treat it like any third-party software. For stronger isolation, disable this plugin and run Magpie on its own.
 
@@ -121,4 +124,4 @@ DSH-Magpie/
 
 ## License
 
-`UNLICENSED` (see `package.json`). The official Magpie GUI and binaries belong to their respective authors; this plugin only embeds and integrates them.
+`MIT` (see `package.json` and `LICENSE`). The official Magpie GUI and binaries belong to their respective authors; this plugin only embeds and integrates them.

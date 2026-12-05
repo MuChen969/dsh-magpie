@@ -6,7 +6,7 @@
 
 [![DSH Web Plugin](https://img.shields.io/badge/DSH-Web%20Plugin-2563eb.svg)](https://github.com/MuChen969/dsh-magpie)
 [![version](https://img.shields.io/badge/version-v1.0.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
-[![license](https://img.shields.io/badge/license-UNLICENSED-lightgrey.svg)](#许可)
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](#许可)
 
 🌏 [简体中文](README.md) · [English](README.en.md)
 
@@ -25,7 +25,7 @@
 | **🔁 可配置 GitHub 镜像** | 可填写自定义镜像前缀加速二进制下载，保存后永久生效；出于安全，发布元数据与校验和始终走官方 GitHub。 |
 | **🔍 重复安装检测** | 仅检测 DSH 内的其他 Magpie 插件并给出提示，避免重复占用资源。 |
 | **🧩 独立内置实例** | 引擎运行在 DSH 管理的私有目录，端口随机分配，不调用、不干扰本机外部安装的 Magpie。 |
-| **🔒 独立来源隔离** | 官方 GUI 由插件自建的独立回环来源（`127.0.0.1:<随机端口>`）提供，**不经过 DSH 自身的来源**。因此嵌入页面的脚本只能访问它自己这一来源，无法读取 DSH 的页面、存储或 HTTP 接口。 |
+| **🔒 独立内置实例** | 引擎运行在 DSH 管理的私有目录，端口随机分配，不调用、不干扰本机外部安装的 Magpie。 |
 | **⚡ 按需启停** | 可手动启动/停止，打开模型工作台时也会按需启动，不随 DSH 自动运行。 |
 | **🔄 自动同步 + 手动加载模型** | **每次启动引擎后自动同步一次**：从内置引擎拉取模型列表合并到 DSH 的 `magpie` provider，并把 `baseURL` 指向当前网关（端口随机、每次启动会变）。工作台工具栏左侧「加载模型」按钮可随时手动重新同步。合并策略为新增缺失、刷新同名、保留其它模型。**全新安装时若 `magpie` provider 尚不存在，会直接创建**；若你已自行配置过该 provider，插件只更新 `baseURL`，保留你的 `apiKeyEnv` 与其它字段。 |
 | **🗑️ 手动卸载引擎** | 插件详情页提供「卸载引擎」按钮：删除引擎二进制与私有数据，**保留** GitHub 镜像配置；卸载后可再次点击「安装引擎」重新安装。 |
@@ -38,8 +38,11 @@
 内嵌的官方 GUI 是一个**从 GitHub 下载的第三方可执行程序**。本插件对它的处理方式：
 
 - 二进制经官方 `SHA256SUMS` 双重校验（下载后一次、落盘后再一次），校验失败拒绝使用。
-- 子进程只继承 14 个平台必需环境变量，不把 DSH 的 API 密钥等凭据传给该程序。
-- GUI 页面由插件自建的**独立回环来源**提供，CSP 由插件设定且 `frame-ancestors` 只允许 DSH 页面嵌入；因此 GUI 内的脚本无法访问 DSH 的存储或接口。
+- 子进程只继承 15 个平台必需环境变量，不把 DSH 的 API 密钥等凭据传给该程序。
+- 下载仅允许指向公网主机：镜像域名会先解析，若指向回环、私网、链路本地或云元数据地址则拒绝；重定向只允许跳转到 GitHub 自有域名。
+- 所有插件 HTTP 接口仅接受回环 Host、同源 `Sec-Fetch-Site`/`Origin` 请求，跨站请求一律 403。
+
+**已知限制**：官方 GUI 页面由 DSH 自身的来源提供（挂载在 `/api/dsh-magpie/ui`），因此 iframe 中的第三方页面与 DSH 页面**同源**，技术上可以读取 DSH 的浏览器存储并调用 DSH 的 HTTP 接口。曾尝试使用独立回环来源实现真正隔离，但该方案在 DSH 的 Electron 窗口内会导致 iframe 白屏，只能回退。
 
 需要说明的是：SHA-256 校验证明「这个程序与官方发布的一致」，**不证明它没有漏洞或恶意行为**。请把它当作任何第三方软件一样评估。若需更强隔离，可停用本插件并单独运行 Magpie。
 
@@ -121,4 +124,4 @@ DSH-Magpie/
 
 ## 许可
 
-`UNLICENSED`（见 `package.json`）。Magpie 官方图形界面与二进制归其各自作者所有，本插件仅做嵌入与集成。
+`MIT`（见 `package.json` 与 `LICENSE`）。Magpie 官方图形界面与二进制归其各自作者所有，本插件仅做嵌入与集成。

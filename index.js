@@ -22,17 +22,21 @@
  *   POST /api/dsh-magpie/load-models       sync the gateway catalogue into DSH
  *   POST /api/dsh-magpie/start / stop / reset
  *
- * The official GUI is NOT proxied through the DSH origin. The engine serves
- * its pages from its own random loopback origin, so the iframe sandbox's
- * `allow-same-origin` grants access to that origin alone — never to DSH's
- * page, storage or HTTP routes.
+ * The official GUI is proxied through the DSH origin, under UI_MOUNT. It
+ * therefore shares DSH's origin: the iframe's `allow-same-origin` makes the
+ * embedded third-party page a real document of this origin, able to read DSH
+ * storage and call DSH HTTP routes. That is a known and documented limitation,
+ * not an oversight — serving the GUI from its own loopback origin rendered the
+ * iframe blank inside DSH's Electron window and had to be reverted. The plugin
+ * never treats the GUI as trusted, and README "安全边界" states the same.
  */
 
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { randomBytes } from 'node:crypto'
 import {
   createMagpieEngine, UI_MOUNT, DEFAULT_MIRROR, normalizeMirror,
-  detectExistingMagpieCached, managedBinaryInfo,
+  detectExistingMagpieCached, managedBinaryInfo, invalidateDuplicateCache,
 } from './magpie-engine.js'
 
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
@@ -182,6 +186,13 @@ export function apply(ctx) {
 
   // ---- Settings persistence (mirror, etc.) --------------------------------
   let settings = { ...DEFAULT_SETTINGS }
+  // Set once loadSettings() has read the real file. Until then `settings` holds
+  // defaults, and persisting them would DESTROY fields this plugin has not read
+  // yet — notably `previousMagpieProvider`/`pluginOwnedBaseURL`, which uninstall
+  // needs to restore the user's own route. Routes are registered synchronously
+  // while the load is async, so a request can genuinely arrive first.
+  let settingsLoaded = false
+  let saveQueue = Promise.resolve()
 
   async function loadSettings() {
     const { readFile, unlink } = await import('node:fs/promises')
@@ -194,6 +205,7 @@ export function apply(ctx) {
       try {
         const text = await readFile(join(DATA_DIR, 'settings.json'), 'utf8')
         settings = sanitizeSettings(JSON.parse(text))
+        settingsLoaded = true
         await saveSettings(settings)
         await unlink(join(DATA_DIR, 'settings.json')).catch(() => {})
         ctx.logger?.info?.('[dsh-magpie] migrated settings out of engine data directory')
@@ -201,23 +213,36 @@ export function apply(ctx) {
         settings = { ...DEFAULT_SETTINGS }
       }
     }
+    settingsLoaded = true
     return settings
   }
 
   async function saveSettings(next) {
-    const { writeFile, rename, mkdir } = await import('node:fs/promises')
+    // Serialize writes: concurrent callers (a mirror save racing the automatic
+    // model sync) would otherwise interleave their read-merge-write steps.
+    const run = saveQueue.then(() => writeSettings(next))
+    saveQueue = run.catch(() => {})
+    return run
+  }
+
+  async function writeSettings(next) {
+    const { writeFile, rename, mkdir, rm } = await import('node:fs/promises')
     const { dirname } = await import('node:path')
+    if (!settingsLoaded) {
+      throw new Error('settings are still loading; retry in a moment')
+    }
     settings = sanitizeSettings({ ...settings, ...next })
     const body = JSON.stringify(settings, null, 2)
     // Atomic write: a crash mid-write must not leave a truncated file that the
     // next activation silently treats as "no settings" and resets to defaults.
-    const tmp = `${SETTINGS_FILE}.${process.pid}.tmp`
+    // The random suffix keeps two concurrent writers from sharing one temp file
+    // (the PID alone is identical across calls in the same process).
+    const tmp = `${SETTINGS_FILE}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
     try {
       await mkdir(dirname(SETTINGS_FILE), { recursive: true })
       await writeFile(tmp, body, 'utf8')
       await rename(tmp, SETTINGS_FILE)
     } catch (error) {
-      const { rm } = await import('node:fs/promises')
       await rm(tmp, { force: true }).catch(() => {})
       throw error
     }
@@ -228,9 +253,6 @@ export function apply(ctx) {
     dataDir: DATA_DIR,
     logger: ctx.logger,
     getMirror: () => settings.mirror,
-    // The GUI is served from its own loopback origin, so the only frame
-    // ancestor that may embed it is the DSH page itself.
-    getFrameAncestor: () => dshOrigin(),
   })
 
   const disposers = []
@@ -277,6 +299,7 @@ export function apply(ctx) {
   async function purgeAll() {
     const { rm } = await import('node:fs/promises')
     let lastRmError = null
+    invalidateDuplicateCache()
     try {
       try { await engine.stop() } catch { /* best effort */ }
       try { await engine.close() } catch { /* best effort */ }
@@ -416,8 +439,21 @@ export function apply(ctx) {
       purgeTimer = null
       void (async () => {
         if (purgeDone) return
-        if (await bundleStillInstalled()) {
+        // Every path out of this callback must release the root listener. The
+        // plugin's own disposer has already run by now (remove precedes
+        // settled), and it kept the listener alive only because a purge was
+        // pending; returning early without dropping it would leak one listener
+        // per update, and the stale generation would then run purgeAll()
+        // concurrently with the next genuine uninstall.
+        let stillInstalled = true
+        try {
+          stillInstalled = await bundleStillInstalled()
+        } catch {
+          stillInstalled = true
+        }
+        if (stillInstalled) {
           ctx.logger?.info?.('[dsh-magpie] remove settled but bundle is still installed (update path); keeping data')
+          disposeUninstallEvents()
           return
         }
         purgeDone = true
@@ -427,9 +463,15 @@ export function apply(ctx) {
     }, 1500)
   })
 
-  // Bumped by install and reset so a long async operation (GUI proxy) can
-  // detect that the gateway port changed mid-flight and abort.
+  // Bumped by every operation that can change the engine's identity (install,
+  // reset, start, stop, uninstall), so a long async operation (the GUI proxy)
+  // can detect that the gateway it was talking to is gone and abort instead of
+  // restarting an engine the user just stopped.
   let operationEpoch = 0
+  function bumpEpoch() {
+    operationEpoch++
+    return operationEpoch
+  }
   function epochChanged(epoch) {
     return epoch !== operationEpoch
   }
@@ -774,15 +816,17 @@ export function apply(ctx) {
       const s = engine.status()
       const managed = managedBinaryInfo(DATA_DIR)
       const detection = await detectExistingMagpieCached({ dataDir: DATA_DIR })
+      // Only the settings the UI actually renders are exposed. The raw settings
+      // object also carries `previousMagpieProvider` — a snapshot of the user's
+      // own route — which has no business being readable over HTTP.
       sendJson(res, 200, {
         ok: true,
         installed: managed.exists,
         binaryName: managed.name,
-        binaryPath: managed.file,
         version: s.version,
         engineState: s.state,
         install: s.install,
-        settings: { ...settings },
+        settings: { mirror: settings.mirror },
         detection,
       })
     },
@@ -794,7 +838,7 @@ export function apply(ctx) {
     handler: async (req, res) => {
       if (!admit(req, res)) return
       if (req.method === 'GET' || req.method === 'HEAD') {
-        return sendJson(res, 200, { ok: true, settings: { ...settings } })
+        return sendJson(res, 200, { ok: true, settings: { mirror: settings.mirror } })
       }
       if (req.method === 'POST' || req.method === 'PUT') {
         try {
@@ -832,7 +876,7 @@ export function apply(ctx) {
         // A reset or newer install may have started while the download was in
         // flight; its epoch bump wins, so we must not apply stale results.
         if (epoch !== operationEpoch) return
-        operationEpoch++
+        bumpEpoch()
         ctx.logger?.info?.(`[dsh-magpie] manual install finished: ${result.tag}`)
         // install() restarts a previously running engine; sync against the
         // (possibly new) gateway once it is ready again.
@@ -856,6 +900,10 @@ export function apply(ctx) {
       if (!admit(req, res)) return
       const { rm } = await import('node:fs/promises')
       let lastRmError = null
+      // Invalidate any in-flight GUI proxy: the binary and data are about to be
+      // deleted, so a pending retry must not try to start the engine again.
+      bumpEpoch()
+      invalidateDuplicateCache()
       try {
         try { await engine.stop() } catch { /* best effort */ }
         // Windows keeps file handles briefly after the child exits; retry.
@@ -975,13 +1023,20 @@ export function apply(ctx) {
         try {
           if (action === 'start') {
             const s = await engine.start()
+            // A manual start changes the engine's identity too: any GUI proxy
+            // still waiting on the old generation must not fight it.
+            bumpEpoch()
             if (s.state === 'ready') autoSyncAfterStart()
             sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/`, error: s.error })
           } else if (action === 'stop') {
+            // Bump BEFORE stopping so an in-flight GUI request sees the change
+            // immediately and stops retrying instead of restarting the engine
+            // the user just stopped.
+            bumpEpoch()
             const s = await engine.stop()
             sendJson(res, 200, { ok: true, state: s.state })
           } else {
-            const epoch = operationEpoch
+            const epoch = bumpEpoch()
             await engine.stop()
             if (epochChanged(epoch)) throw new Error('engine changed during reset; retry')
             // Reset means "clear the engine's private DATA and restart", not
@@ -992,7 +1047,7 @@ export function apply(ctx) {
             await rm(join(DATA_DIR, 'magpie'), { recursive: true, force: true })
             if (epochChanged(epoch)) throw new Error('engine changed during reset; retry')
             const s = await engine.start()
-            operationEpoch++
+            bumpEpoch()
             if (s.state === 'ready') autoSyncAfterStart()
             sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/` })
           }
@@ -1015,9 +1070,14 @@ export function apply(ctx) {
   // process. Data cleanup is NOT done here because this disposer also runs on
   // updates/reloads; it is driven by the official operation event above, whose
   // 'settled' phase arrives only after pnpm has finished the uninstall.
-  return () => {
+  //
+  // The disposer is ASYNC on purpose: DSH awaits the value returned here, so
+  // returning the stop() promise keeps the child alive only until it has
+  // actually exited. A synchronous `void engine.stop()` let teardown finish
+  // while taskkill was still polling, which left an orphaned engine holding its
+  // ports and data directory across disable/HMR/update and on DSH shutdown.
+  return async () => {
     for (const disposer of disposers) disposer()
-    void engine.stop()
     // The disposer runs during the remove phase, BEFORE the settled event is
     // emitted. While a removal is pending (or a deferred purge is scheduled)
     // we must keep the root listener alive so the settled handler can still
@@ -1025,5 +1085,13 @@ export function apply(ctx) {
     // shutdown with no pending removal), drop it here to avoid leaking a
     // listener on the root context.
     if (!removeStarted && !purgeTimer) disposeUninstallEvents()
+    invalidateDuplicateCache()
+    try {
+      await engine.stop()
+    } catch (error) {
+      // Never let a failed kill reject the teardown: DSH would report a broken
+      // disposal for a plugin that has otherwise released everything it owns.
+      ctx.logger?.warn?.(`[dsh-magpie] engine stop during disposal failed: ${String(error?.message ?? error)}`)
+    }
   }
 }

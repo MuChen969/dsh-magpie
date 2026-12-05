@@ -1,17 +1,20 @@
 {
   "name": "dsh-magpie",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
-  "description": "Embed the official Magpie Web GUI in DeepSeek Harness from its own isolated loopback origin, with manual SHA256-verified install, permanent GitHub mirror config, in-DSH duplicate detection and gateway model registration; bundle removal follows DSH's official plugin lifecycle",
+  "description": "Embed the official Magpie Web GUI in DeepSeek Harness, with manual SHA256-verified install, permanent GitHub mirror config, in-DSH duplicate detection and gateway model registration; bundle removal follows DSH's official plugin lifecycle",
   "author": "MuChen969",
   "license": "MIT",
-  "homepage": "https://github.com/muchen969/dsh-magpie#readme",
+  "homepage": "https://github.com/MuChen969/dsh-magpie#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/muchen969/dsh-magpie.git"
+    "url": "git+https://github.com/MuChen969/dsh-magpie.git"
   },
   "bugs": {
-    "url": "https://github.com/muchen969/dsh-magpie/issues"
+    "url": "https://github.com/MuChen969/dsh-magpie/issues"
+  },
+  "scripts": {
+    "test": "node verify-fixes.mjs && node smoke-test.mjs"
   },
   "exports": {
     ".": "./index.js",

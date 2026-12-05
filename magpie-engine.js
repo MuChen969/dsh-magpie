@@ -22,16 +22,30 @@ import { promises as fsp } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import os from 'node:os'
-import http from 'node:http'
 
 const RELEASES_API = 'https://api.github.com/repos/yetone/magpie-releases/releases/latest'
 /**
- * Legacy DSH-origin mount for the embedded GUI.
+ * Hosts a binary download may be redirected to. GitHub answers release-asset
+ * requests with a 302 to its object CDN, so exactly one redirect hop is
+ * legitimate; anything outside this set is a mirror trying to reach a target
+ * the mirror host checks were meant to block.
+ */
+const GITHUB_REDIRECT_HOSTS = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+])
+/**
+ * Mount path the embedded GUI is served under, on the DSH origin.
  *
- * The GUI is no longer served through the DSH origin (that put a downloaded
- * third-party app in the same origin as DSH's own page). The constant is kept
- * exported only so a stale browser tab pointing at the old path can be
- * recognised; nothing registers a route under it any more.
+ * SECURITY: the GUI therefore shares DSH's origin. An earlier design gave it a
+ * separate loopback origin (and a dedicated proxy for it), but that made the
+ * iframe render blank inside DSH's Electron window and had to be reverted; the
+ * same-origin proxy is the only configuration verified to work in the real UI.
+ * What this origin does NOT give the GUI is any additional privilege beyond
+ * what a page on the DSH origin already has, so the plugin never treats the
+ * GUI as trusted: see `proxiedCsp()` for the policy imposed on its documents.
  */
 export const UI_MOUNT = '/api/dsh-magpie/ui'
 /** Bound on a proxied request body (mirrors the host readBody limit). */
@@ -70,15 +84,90 @@ export function normalizeMirror(input) {
       if (!s.endsWith('/')) s += '/'
     }
     const u = new URL(s)
-    const host = u.hostname.toLowerCase()
+    // Strip trailing dots BEFORE any host check: `localhost.` is a valid FQDN
+    // that resolves to loopback, but every `endsWith` test below would miss it
+    // and let an SSRF-capable mirror through.
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '')
     const isIpv4 = /^\d+(\.\d+){3}$/.test(host)
     const isIpv6 = host.startsWith('[') || host.includes(':')
     if (u.protocol !== 'https:' || isIpv4 || isIpv6) return ''
     if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return ''
+    // Reject hostnames that embed an address in their labels, which wildcard
+    // DNS services resolve back to that address (`127.0.0.1.nip.io`,
+    // `10-0-0-1.sslip.io`, ...). Any four consecutive numeric labels are
+    // treated as an embedded IPv4.
+    const labels = host.split('.')
+    if (labels.includes('localhost')) return ''
+    for (let i = 0; i + 3 < labels.length; i++) {
+      if (labels.slice(i, i + 4).every((label) => /^\d{1,3}$/.test(label))) return ''
+    }
+    // A trailing all-numeric label is an IP-literal form the URL parser kept.
+    if (/^\d+$/.test(labels[labels.length - 1] ?? '')) return ''
     return s
   } catch {
     return ''
   }
+}
+
+/**
+ * Resolve a mirror host and refuse it when any address it answers with is
+ * loopback, private, link-local or otherwise non-public.
+ *
+ * {@link normalizeMirror} can only inspect the hostname's TEXT, so a wildcard
+ * DNS name such as `localtest.me` (which resolves to 127.0.0.1) passes it. The
+ * check that actually binds is therefore done here, immediately before the
+ * download connects, on the addresses the resolver returns.
+ *
+ * Returns `{ ok: true }` or `{ ok: false, reason }`; never throws.
+ */
+async function assertMirrorHostPublic(mirrorUrl) {
+  let host
+  try {
+    host = new URL(mirrorUrl).hostname
+  } catch {
+    return { ok: false, reason: 'mirror is not a URL' }
+  }
+  if (!host) return { ok: true }
+  let addresses
+  try {
+    const { lookup } = await import('node:dns/promises')
+    addresses = await lookup(host, { all: true })
+  } catch (error) {
+    // Unresolvable is not an SSRF risk; the download itself will fail loudly.
+    return { ok: true, unresolved: String(error?.message ?? error) }
+  }
+  for (const entry of addresses) {
+    if (isPrivateAddress(entry.address)) {
+      return { ok: false, reason: `mirror host ${host} resolves to non-public address ${entry.address}` }
+    }
+  }
+  return { ok: true }
+}
+
+/** True for loopback, private, link-local, CGNAT and unspecified addresses. */
+function isPrivateAddress(address) {
+  const value = String(address ?? '')
+  if (value.includes(':')) {
+    // IPv6: ::1 loopback, fc00::/7 unique-local, fe80::/10 link-local,
+    // and IPv4-mapped forms (::ffff:a.b.c.d) which are checked as IPv4.
+    const lower = value.toLowerCase()
+    if (lower === '::1' || lower === '::') return true
+    if (/^f[cd][0-9a-f]{2}:/.test(lower)) return true
+    if (/^fe[89ab][0-9a-f]:/.test(lower)) return true
+    const mapped = lower.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
+    if (mapped) return isPrivateAddress(mapped[1])
+    return false
+  }
+  const parts = value.split('.').map((part) => Number.parseInt(part, 10))
+  if (parts.length !== 4 || parts.some((part) => !Number.isFinite(part))) return true
+  const [a, b] = parts
+  if (a === 0 || a === 127) return true            // unspecified, loopback
+  if (a === 10) return true                         // private
+  if (a === 169 && b === 254) return true           // link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true  // private
+  if (a === 192 && b === 168) return true           // private
+  if (a === 100 && b >= 64 && b <= 127) return true // CGNAT
+  return false
 }
 
 /** Route a GitHub URL through the user's mirror prefix, if configured. */
@@ -136,7 +225,30 @@ async function downloadToFile(url, dest, mirror, { timeout = 180000, onProgress 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeout)
   try {
-    const res = await fetch(applyMirror(url, mirror), { signal: controller.signal })
+    const target = applyMirror(url, mirror)
+    // Resolve-and-check the actual host before connecting. normalizeMirror only
+    // vets the hostname's text, so this is what stops a wildcard-DNS mirror
+    // (`localtest.me` → 127.0.0.1) from turning the download into an SSRF probe.
+    const hostCheck = await assertMirrorHostPublic(target)
+    if (!hostCheck.ok) throw engineError(hostCheck.reason)
+    // `redirect: 'manual'` keeps the mirror's own host binding: following a
+    // redirect would let a configured mirror bounce the request to an internal
+    // endpoint, defeating the host checks above. GitHub release assets answer
+    // 302 to their CDN, so one hop to a GitHub-controlled host is followed
+    // explicitly below and nothing else is.
+    let res = await fetch(target, { signal: controller.signal, redirect: 'manual' })
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location')
+      if (!location) throw engineError(`download redirected without a Location header for ${url}`)
+      let next
+      try { next = new URL(location, target) } catch { throw engineError(`download redirect target is not a URL: ${location}`) }
+      // Only a GitHub-owned HTTPS host may receive the follow-up request. This
+      // is where a hostile mirror would otherwise reach an internal service.
+      if (next.protocol !== 'https:' || !GITHUB_REDIRECT_HOSTS.has(next.hostname.toLowerCase())) {
+        throw engineError(`download redirected to a non-GitHub host (${next.host}): refusing to follow`)
+      }
+      res = await fetch(next, { signal: controller.signal, redirect: 'error' })
+    }
     if (!res.ok) throw engineError(`download failed: HTTP ${res.status} for ${url}`)
     const total = Number(res.headers.get('content-length') || 0)
     const chunks = []
@@ -308,6 +420,17 @@ function readEngineReportedVersion(home) {
 }
 
 /**
+ * Normalize a version marker to `v<digits>[.<digits>...]`, or `null` when it
+ * does not look like a release tag at all. Callers use the `null` case to
+ * reject junk that would otherwise compare as version 0.
+ */
+function normalizeVersionTag(value) {
+  const text = String(value ?? '').trim().replace(/^v/i, '')
+  if (!/^\d+(\.\d+)*([-+][0-9A-Za-z.]+)?$/.test(text)) return null
+  return `v${text}`
+}
+
+/**
  * Compare two release tags, tolerating a leading `v` and differing segment
  * counts. Returns a positive number when `a` is newer than `b`, 0 when equal.
  */
@@ -354,12 +477,22 @@ async function verifyInstalledBinary(binary, home, logger) {
   }
   if (actual === expected) return { ok: true }
 
+  // The self-update exemption is the one place a changed binary is accepted, so
+  // it must be as narrow as possible. The version marker lives inside the
+  // engine's own writable data directory, which means it is attacker-controlled
+  // in exactly the scenario this check exists for; it is therefore treated as a
+  // hint that can only ever *raise* the bar, never lower it:
+  //   - it must parse as a real version (`v1.2.3`), so a junk string such as
+  //     `x` cannot force a re-anchor through compareTags' non-numeric → 0 path;
+  //   - it must be strictly NEWER than the recorded tag, so a downgrade cannot
+  //     be smuggled in by writing an older version.
+  // A binary swapped without a plausible newer marker still fails closed.
   const reported = readEngineReportedVersion(home)
-  if (reported && recorded.tag && compareTags(reported, recorded.tag) !== 0) {
-    const tag = `v${String(reported).replace(/^v/i, '')}`
-    await writeBinaryVersion(binary, tag, actual)
-    logger?.info?.(`[magpie-engine] engine self-updated to ${tag}; re-anchored binary verification`)
-    return { ok: true, selfUpdated: true, version: tag }
+  const reportedTag = normalizeVersionTag(reported)
+  if (reportedTag && recorded.tag && compareTags(reportedTag, recorded.tag) > 0) {
+    await writeBinaryVersion(binary, reportedTag, actual)
+    logger?.info?.(`[magpie-engine] engine self-updated to ${reportedTag}; re-anchored binary verification`)
+    return { ok: true, selfUpdated: true, version: reportedTag }
   }
   return { ok: false, reason: `SHA-256 mismatch: got ${actual}, expected ${expected}` }
 }
@@ -380,14 +513,35 @@ export function managedBinaryInfo(dataDir) {
  * cache is enough and removes the repeated synchronous directory scans.
  */
 const DUPLICATE_CACHE_TTL_MS = 30_000
+/** Hard bound: the cache is module-level, so it must not grow without limit. */
+const DUPLICATE_CACHE_MAX = 8
 const duplicateCache = new Map()
 export async function detectExistingMagpieCached(options = {}) {
   const key = `${options.dataDir ?? ''}\u0000${options.selfPackageName ?? 'dsh-magpie'}`
   const hit = duplicateCache.get(key)
   if (hit && Date.now() - hit.at < DUPLICATE_CACHE_TTL_MS) return hit.value
   const value = await detectExistingMagpie(options)
-  duplicateCache.set(key, { at: Date.now(), value })
+  // Evict expired entries first, then the oldest one if still at the bound, so
+  // a changing dataDir cannot grow this map without limit.
+  const now = Date.now()
+  for (const [k, entry] of duplicateCache) {
+    if (now - entry.at >= DUPLICATE_CACHE_TTL_MS) duplicateCache.delete(k)
+  }
+  if (duplicateCache.size >= DUPLICATE_CACHE_MAX && !duplicateCache.has(key)) {
+    const oldest = duplicateCache.keys().next()
+    if (!oldest.done) duplicateCache.delete(oldest.value)
+  }
+  duplicateCache.set(key, { at: now, value })
   return value
+}
+
+/**
+ * Drop cached duplicate-detection results. Called when this plugin's engine is
+ * uninstalled or the bundle is torn down, so a later read cannot report a
+ * duplicate set that was computed before the filesystem changed.
+ */
+export function invalidateDuplicateCache() {
+  duplicateCache.clear()
 }
 
 /**
@@ -482,21 +636,20 @@ const STRIPPED_UPSTREAM_HEADERS = new Set([
 /**
  * The policy every proxied engine page is served under.
  *
- * The engine ships no CSP of its own, so one is imposed here. `'unsafe-inline'`
- * is required by the official UI's inline boot script; everything else is kept
- * as tight as a third-party workbench allows. `frame-ancestors` is narrowed to
- * the DSH origin rather than `'self'` so the GUI can be framed by DSH while
- * still refusing every other ancestor.
+ * The engine ships no CSP of its own, so one is imposed here. `unsafe-inline`
+ * is required by the official UI's inline boot script.
+ *
+ * `frame-ancestors` is deliberately `*`, and this is an accepted limitation
+ * rather than an oversight. The iframe is embedded by DSH's Electron page,
+ * whose effective origin can differ from the advertised HTTP origin
+ * (`file://`-like opaque origins, `about:blank` hosts, a devtools or docs
+ * view). A narrower value makes the browser refuse to render the frame at all
+ * — a completely blank workbench panel, reproducible in the real UI. The
+ * consequence is that any site may also embed the GUI (clickjacking); it does
+ * not grant the GUI any access to DSH, because embedding and same-origin
+ * scripting are separate mechanisms.
  */
-function proxiedCsp(frameAncestor) {
-  // IMPORTANT: frame-ancestors must allow ANY parent. The iframe is embedded
-  // by the DSH Electron page, whose effective origin can differ from the
-  // advertised HTTP origin (file://-like opaque origins, about:blank hosts,
-  // or a devtools/docs view). A strict single-origin value makes the browser
-  // refuse to render the frame at all — a completely blank panel. The GUI is
-  // still isolated from DSH by its SEPARATE origin; frame-ancestors governs
-  // who may EMBED it, not what its scripts may access, so widening it here
-  // does not give the GUI any access to DSH storage or routes.
+function proxiedCsp() {
   return `default-src 'self' 'unsafe-inline' data: blob: https: http:; `
     + `object-src 'none'; base-uri 'self'; `
     + `frame-ancestors *; form-action 'self'`
@@ -509,19 +662,8 @@ function proxiedCsp(frameAncestor) {
  * @param {object} options.logger optional logger with info/warn
  * @param {function} options.getMirror optional () => string, returns configured mirror
  */
-export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncestor } = {}) {
+export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
   if (typeof dataDir !== 'string' || !path.isAbsolute(dataDir)) throw new TypeError('dataDir must be absolute')
-
-  /** The one origin allowed to frame the GUI, resolved lazily each response. */
-  function guiFrameAncestor() {
-    try {
-      const raw = getFrameAncestor?.()
-      if (!raw) return null
-      return new URL(raw).origin
-    } catch {
-      return null
-    }
-  }
 
   const home = path.join(dataDir, 'magpie')
   const binDir = path.join(dataDir, 'bin')
@@ -539,21 +681,6 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
   let closing = null
   let closed = false
   let installState = { installing: false, progress: null, lastResult: null, error: null }
-
-  // Dedicated reverse proxy that gives the official GUI an origin of its own.
-  //
-  // SECURITY: the GUI is a downloaded third-party executable. Serving its
-  // pages from the DSH origin (the previous design) put them in the same
-  // origin as DSH's own page, so `allow-same-origin` in the iframe sandbox
-  // let them read DSH storage and call any DSH HTTP route. A separate
-  // loopback origin confines that access to the GUI itself.
-  //
-  // The engine serves every asset with a RELATIVE path (`boot.js`, `app.css`),
-  // so nothing has to be rewritten: the proxy forwards bytes verbatim and only
-  // injects the engine's own auth cookie. That also removes the previous
-  // HTML rewriting and the `window.fetch`/DOM-prototype hijacking bridge.
-  let guiServer = null
-  let guiPort = 0
 
   // `binary` is only populated after the first install/boot in this process,
   // so a DSH restart with an already-installed binary would otherwise report
@@ -604,11 +731,20 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
       // Poll until the process no longer exists. A surviving process keeps
       // file handles on the data directory; report it instead of letting a
       // later rm() fail with a confusing EBUSY/EPERM error.
+      //
+      // `pidAlive` alone is not authoritative: Windows recycles PIDs quickly, so
+      // a recycled PID makes an already-dead child look alive and this function
+      // would throw for a process that is actually gone — which used to abort
+      // stop() before its remaining cleanup ran. The child handle's own exit
+      // state settles it, and a recycled PID only matters while the handle has
+      // not reported exit.
       const deadline = Date.now() + 6000
-      while (pidAlive(pid) && Date.now() < deadline) {
+      while (target.exitCode === null && target.signalCode === null && pidAlive(pid) && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 150))
       }
-      if (pidAlive(pid)) throw engineError(`engine process ${pid} is still running after termination`)
+      if (target.exitCode === null && target.signalCode === null && pidAlive(pid)) {
+        throw engineError(`engine process ${pid} is still running after termination`)
+      }
       return
     }
     // POSIX: normal kill, then force, then wait for the exit event.
@@ -743,9 +879,21 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
         MAGPIE_WEB_KEY: webKey,
       }
       child = spawn(binary, ['web', '--addr', `127.0.0.1:${webPort}`, '--no-open'], {
-        cwd: home, env: attemptEnv, stdio: 'ignore', shell: false, windowsHide: true,
+        // stderr is piped rather than ignored: when the engine fails to start,
+        // its own message (missing DLL, bad argument, panic) is the only real
+        // diagnosis available, and discarding it left the caller guessing
+        // "port may be in use". The tail is kept in a small ring for the error
+        // message. stdout stays ignored — the engine logs nothing useful there.
+        cwd: home, env: attemptEnv, stdio: ['ignore', 'ignore', 'pipe'], shell: false, windowsHide: true,
       })
       const owned = child
+      // Keep the last few KB of stderr so a failed boot can report the reason.
+      let stderrTail = ''
+      child.stderr?.setEncoding?.('utf8')
+      child.stderr?.on?.('data', (chunk) => {
+        stderrTail = (stderrTail + String(chunk)).slice(-2048)
+      })
+      child.stderr?.on?.('error', () => { /* diagnostics only */ })
       // spawn() reports a missing/unexecutable binary via an async 'error'
       // event, not a synchronous throw. Without a listener Node throws an
       // uncaught exception that can crash the host. Capture it and fail fast.
@@ -768,7 +916,14 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
           break
         }
         if (owned.exitCode !== null || owned.signalCode !== null) {
-          attemptError = engineError('Magpie engine exited during startup (port may be in use)')
+          // Report the engine's own stderr when it produced any: that is the
+          // only reliable cause, whereas "port may be in use" is a guess.
+          const detail = stderrTail.trim()
+          attemptError = engineError(
+            detail
+              ? `Magpie engine exited during startup: ${detail}`
+              : 'Magpie engine exited during startup (port may be in use)',
+          )
           break
         }
         try {
@@ -779,13 +934,6 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
           })
           const body = await res.json()
           if (res.ok && body && typeof body === 'object' && !Array.isArray(body)) {
-            // Bind the dedicated GUI origin only once the engine answers, so
-            // the proxy never forwards to a half-started process.
-            try {
-              await startGuiServer()
-            } catch (guiError) {
-              logger?.warn?.(`[magpie-engine] could not start the GUI origin: ${String(guiError?.message ?? guiError)}`)
-            }
             state = 'ready'
             error = null
             logger?.info?.('[magpie-engine] official Web UI ready')
@@ -800,8 +948,14 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
       // with new ports cannot help, so fail immediately instead of 3 times.
       if (spawnError) throw lastError
       // Clean up this failed attempt (a still-running child holds ports/files)
-      // before probing a fresh port pair.
-      await stopChild()
+      // before probing a fresh port pair. A termination failure here must not
+      // escape the loop: it would replace the real startup error with a
+      // kill error and skip the retry that could still succeed.
+      try {
+        await stopChild()
+      } catch (stopError) {
+        logger?.warn?.(`[magpie-engine] could not stop the failed attempt: ${String(stopError?.message ?? stopError)}`)
+      }
     }
     throw lastError
   }
@@ -839,17 +993,24 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
         if (starting) {
           try { await starting } catch { /* a failed start spawned nothing to kill */ }
         }
-        await stopChild()
-        // The GUI origin must go with the engine: leaving it listening would
-        // keep a proxy alive that forwards to a dead port, and it holds a
-        // random port the next start should be free to reuse.
-        await stopGuiServer()
+        // Reset the published state BEFORE the kill is attempted. Cleanup must
+        // never be conditional on the kill succeeding: a termination failure
+        // that skipped the resets below would leave `state` at 'ready' with a
+        // live gatewayUrl/webKey, so callers would keep treating a dead engine
+        // as usable. The kill error is re-thrown afterwards for the caller.
+        let stopError = null
+        try {
+          await stopChild()
+        } catch (error) {
+          stopError = error
+        }
         state = 'stopped'
         error = null
         webURL = ''
         gatewayURL = ''
         webBase = ''
         webKey = ''
+        if (stopError) throw stopError
         return status()
       } finally {
         // Essential: without resetting, every later stop() would
@@ -865,221 +1026,6 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
     // A forced termination may fail; never leak an unhandled rejection during
     // plugin disposal.
     try { await stop() } catch { /* best effort during shutdown */ }
-  }
-
-  /**
-   * Start the dedicated GUI origin on its own random loopback port.
-   *
-   * Idempotent: a server already listening on the current engine generation is
-   * reused. The listener is torn down by {@link stopGuiServer} whenever the
-   * engine stops, so a stale proxy can never outlive the process it forwards to.
-   */
-  async function startGuiServer() {
-    if (guiServer) return guiPort
-    const port = await freePort()
-    const server = http.createServer((req, res) => {
-      void handleGuiRequest(req, res)
-    })
-    // WebSocket / SSE upgrades the official UI opens must reach the engine too.
-    server.on('upgrade', (req, socket, head) => {
-      handleGuiUpgrade(req, socket, head)
-    })
-    await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen({ host: '127.0.0.1', port, exclusive: true }, resolve)
-    })
-    guiServer = server
-    guiPort = port
-    logger?.info?.(`[magpie-engine] GUI origin listening on 127.0.0.1:${port}`)
-    return port
-  }
-
-  /** Stop the dedicated GUI origin, if any. */
-  async function stopGuiServer() {
-    const server = guiServer
-    guiServer = null
-    guiPort = 0
-    if (!server) return
-    await new Promise((resolve) => {
-      try { server.close(() => resolve()) } catch { resolve() }
-      // `close()` waits for live sockets; drop them so a restart is not blocked
-      // by an idle iframe connection.
-      try { server.closeAllConnections?.() } catch { /* older Node */ }
-    })
-  }
-
-  /** The absolute URL an iframe should load to reach the official GUI. */
-  function guiUrl() {
-    if (!guiPort || !webKey) return ''
-    // `?k=` is the engine's own one-time key handshake: it answers with the
-    // session cookie and redirects to `/`. The proxy rewrites that cookie's
-    // name so the browser can store it for this origin; see guiResponseHeaders.
-    return `http://127.0.0.1:${guiPort}/?k=${webKey}`
-  }
-
-  // The GUI iframe is served from a DIFFERENT port than the DSH page that
-  // embeds it, which browsers treat as a cross-site context. The engine's
-  // session cookie is `SameSite=Lax`, so the browser will not attach it to
-  // those cross-site iframe requests — every asset and API call would come
-  // back 401 and the workbench would render blank.
-  //
-  // The proxy therefore supplies the engine's own key as the session cookie
-  // on the loopback hop. This is safe in context: the GUI origin is a random,
-  // loopback-only port, and the real isolation boundary is that the GUI runs
-  // on an origin SEPARATE from DSH's — so its scripts cannot touch DSH's
-  // storage or routes regardless of this cookie.
-  const engineCookieName = () => `magpie_web_${webPort}`
-
-  /**
-   * Build upstream headers for a GUI request, attaching the engine's key as
-   * its session cookie so cross-site iframe requests authenticate.
-   */
-  function guiRequestHeaders(req) {
-    const headers = { ...req.headers }
-    delete headers.host
-    delete headers.connection
-    delete headers['content-length']
-    delete headers['transfer-encoding']
-    for (const key of Object.keys(headers)) {
-      if (key.startsWith('sec-fetch-') || key === 'sec-gpc' || key === 'forwarded' || key === 'x-forwarded-for') delete headers[key]
-    }
-    headers.origin = webBase
-    headers.referer = `${webBase}/`
-    // The engine accepts `?k=<key>` on every request as an alternative to a
-    // cookie; either form authenticates with the same key we already own.
-    // Using the cookie form keeps absolute/relative asset URLs untouched.
-    headers.cookie = `${engineCookieName()}=${webKey}`
-    headers['accept-encoding'] = 'identity'
-    return headers
-  }
-
-  /**
-   * Answer one GUI-origin HTTP request by forwarding it to the engine.
-   * Never throws: a failure becomes a 502 so the iframe shows an error page
-   * instead of hanging.
-   */
-  async function handleGuiRequest(req, res) {
-    if (state !== 'ready' || !webBase) {
-      res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' })
-      res.end('Magpie engine is not ready')
-      return
-    }
-    try {
-      const headers = guiRequestHeaders(req)
-      let body
-      if (!['GET', 'HEAD'].includes(req.method)) {
-        const chunks = []
-        let size = 0
-        for await (const chunk of req) {
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-          size += buf.length
-          if (size > MAX_PROXY_BODY_BYTES) {
-            res.writeHead(413, { 'content-type': 'text/plain; charset=utf-8' })
-            res.end(`request body too large (limit ${MAX_PROXY_BODY_BYTES} bytes)`)
-            return
-          }
-          chunks.push(buf)
-        }
-        body = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0)
-        headers['content-length'] = String(body.length)
-      }
-
-      const target = `${webBase}${req.url || '/'}`
-      const upstream = await loopbackFetch(target, {
-        method: req.method, headers, body, redirect: 'manual',
-      })
-
-      // A same-origin absolute redirect must stay on the GUI origin, not leak
-      // the engine's private port to the browser.
-      const location = upstream.headers.get('location')
-      const outHeaders = {}
-      for (const [key, value] of upstream.headers) {
-        if (STRIPPED_UPSTREAM_HEADERS.has(key)) continue
-        outHeaders[key] = value
-      }
-      if (location) {
-        try {
-          const u = new URL(location, target)
-          outHeaders.location = u.origin === webBase
-            ? `${u.pathname}${u.search}${u.hash}`
-            : location
-        } catch {
-          outHeaders.location = location
-        }
-      }
-      // The engine ships no CSP; impose one here. `frame-ancestors` admits the
-      // DSH page that hosts this iframe and nothing else.
-      outHeaders['content-security-policy'] = proxiedCsp(guiFrameAncestor())
-
-      res.writeHead(upstream.status, outHeaders)
-      if (!upstream.body) { res.end(); return }
-      const reader = upstream.body.getReader()
-      try {
-        while (true) {
-          const { done, value } = await reader.read()
-          if (done) break
-          res.write(value)
-        }
-      } finally {
-        res.end()
-      }
-    } catch (failure) {
-      logger?.warn?.(`[magpie-engine] GUI proxy failed: ${String(failure?.message ?? failure)}`)
-      if (!res.headersSent) {
-        res.writeHead(502, { 'content-type': 'text/plain; charset=utf-8' })
-        res.end(`Magpie GUI unavailable: ${String(failure?.message ?? failure)}`)
-      } else {
-        res.end()
-      }
-    }
-  }
-
-  /**
-   * Forward a WebSocket (or other) upgrade from the GUI origin to the engine.
-   * Best effort: a failure destroys the client socket rather than leaving it
-   * half-open.
-   */
-  function handleGuiUpgrade(req, socket, head) {
-    if (state !== 'ready' || !webBase) { try { socket.destroy() } catch { /* gone */ } return }
-    const headers = guiRequestHeaders(req)
-    let upstream
-    try {
-      upstream = http.request({
-        host: '127.0.0.1',
-        port: webPort,
-        method: req.method,
-        path: req.url || '/',
-        headers,
-      })
-    } catch {
-      try { socket.destroy() } catch { /* gone */ }
-      return
-    }
-    upstream.on('upgrade', (upRes, upSocket, upHead) => {
-      const lines = [`HTTP/1.1 ${upRes.statusCode} ${upRes.statusMessage}`]
-      for (let i = 0; i < upRes.rawHeaders.length; i += 2) {
-        lines.push(`${upRes.rawHeaders[i]}: ${upRes.rawHeaders[i + 1]}`)
-      }
-      try { socket.write(`${lines.join('\r\n')}\r\n\r\n`) } catch { /* gone */ }
-      if (upHead?.length) { try { socket.write(upHead) } catch { /* gone */ } }
-      if (head?.length) { try { upSocket.write(head) } catch { /* gone */ } }
-      upSocket.pipe(socket).pipe(upSocket)
-      upSocket.on('error', () => { try { socket.destroy() } catch { /* gone */ } })
-      socket.on('error', () => { try { upSocket.destroy() } catch { /* gone */ } })
-    })
-    upstream.on('response', (upRes) => {
-      // Not an upgrade after all: relay the plain response and close.
-      const lines = [`HTTP/1.1 ${upRes.statusCode} ${upRes.statusMessage}`]
-      for (let i = 0; i < upRes.rawHeaders.length; i += 2) {
-        lines.push(`${upRes.rawHeaders[i]}: ${upRes.rawHeaders[i + 1]}`)
-      }
-      try {
-        socket.write(`${lines.join('\r\n')}\r\n\r\n`)
-        upRes.pipe(socket)
-      } catch { try { socket.destroy() } catch { /* gone */ } }
-    })
-    upstream.on('error', () => { try { socket.destroy() } catch { /* gone */ } })
-    upstream.end()
   }
 
   /** Reverse-proxy the official Web UI through the DSH origin, injecting auth. */
@@ -1147,7 +1093,7 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
       html = /<head\b[^>]*>/i.test(html)
         ? html.replace(/<head\b[^>]*>/i, (m) => m + injection)
         : injection + html
-      res.setHeader('content-security-policy', proxiedCsp(null))
+      res.setHeader('content-security-policy', proxiedCsp())
       res.end(html)
       return
     }
@@ -1168,8 +1114,7 @@ export function createMagpieEngine({ dataDir, logger, getMirror, getFrameAncesto
   return {
     start, stop, close, status, proxy, install, isInstalling,
     get webUrl() { return webURL },
-    /** URL for the iframe: the GUI's OWN loopback origin, not the DSH one. */
-    get guiUrl() { return guiUrl() },
+    /** OpenAI-compatible gateway origin the synced models are called through. */
     get gatewayUrl() { return gatewayURL },
     get binDir() { return binDir },
   }
@@ -1217,6 +1162,29 @@ const openWindow = window.open;
 try { window.open = function (u, ...a) { return openWindow.call(this, rewrite(u), ...a); }; } catch {}
 const sa = Element.prototype.setAttribute;
 Element.prototype.setAttribute = function(n, v) { return sa.call(this, n, /^(src|href|action|poster|data)$/i.test(n) ? rewrite(v) : v); };
+// Channels the earlier version left unpatched. They matter because the GUI
+// shares the DSH origin: an unrewritten absolute path would reach a DSH route
+// instead of the mount, so each one is redirected through the same rewrite.
+try {
+  const beacon = navigator.sendBeacon;
+  if (beacon) navigator.sendBeacon = function(u, d) { return beacon.call(navigator, rewrite(u), d); };
+} catch {}
+try {
+  const submit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function() {
+    // The form's own action attribute already went through the setter patch
+    // above, so only an unset action needs the mount; leave the rest alone.
+    if (!this.getAttribute('action')) this.setAttribute('action', prefix + '/');
+    return submit.call(this);
+  };
+} catch {}
+try {
+  const click = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function() {
+    if (this.hasAttribute('href')) this.setAttribute('href', rewrite(this.getAttribute('href')));
+    return click.call(this);
+  };
+} catch {}
 })();`
 }
 

@@ -11,3 +11,6 @@ Thumbs.db
 
 # 本地临时测试产物
 *.tmp
+
+# 提交信息临时文件
+.commit-msg.txt

@@ -437,12 +437,15 @@ window.__ModuleLoader__.load({
           ? h('iframe', {
               src: url,
               title: t('panel.title'),
-              // The GUI is served from its OWN loopback origin, so
-              // `allow-same-origin` only grants access to that origin. It cannot
-              // reach DSH's page, storage or HTTP routes — which is exactly why
-              // the GUI is no longer proxied through the DSH origin.
-              // `allow-same-origin` is required for the UI's own cookie-based
-              // session and its relative-URL asset loads.
+              // SECURITY: the GUI is served from this DSH origin, so
+              // `allow-same-origin` makes the embedded third-party page a real
+              // document of the DSH origin — it can read DSH storage and call
+              // DSH HTTP routes. That is a known, documented limitation of this
+              // plugin, not an accident: serving the GUI from its own loopback
+              // origin made the iframe render blank inside DSH's Electron
+              // window and had to be reverted. The sandbox still blocks
+              // popups, top navigation and pointer lock, and the plugin never
+              // treats the GUI as trusted. See README "安全边界".
               // `allow-popups-to-escape-sandbox` is deliberately NOT set: it
               // would let the embedded GUI spawn a window outside the sandbox.
               sandbox: 'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads',
