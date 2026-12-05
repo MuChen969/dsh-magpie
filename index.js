@@ -1058,9 +1058,30 @@ export function apply(ctx) {
     })
   }
 
-  // Load settings on activation. NO automatic engine start — the user drives
-  // installation and startup from the UI.
-  void migration.then(() => loadSettings()).catch((error) => {
+  // Load settings, then bring the engine up automatically on every DSH start.
+  //
+  // The gateway binds a random loopback port in this process, so a `magpie`
+  // provider left over from a previous run points at a dead endpoint until it
+  // is re-synced. Doing that here — on the activation path, which is NOT subject
+  // to the 5 s shutdown budget — is reliable. A binary that is not installed
+  // yet is simply skipped: we never download anything without an explicit user
+  // action.
+  void migration.then(async () => {
+    await loadSettings()
+    if (!managedBinaryInfo(DATA_DIR).exists) {
+      ctx.logger?.info?.('[dsh-magpie] engine not installed; skipping automatic start')
+      return
+    }
+    try {
+      const s = await engine.start()
+      if (s.state === 'ready') autoSyncAfterStart()
+      else ctx.logger?.warn?.(`[dsh-magpie] automatic engine start ended in state=${s.state}: ${s.error ?? ''}`)
+    } catch (error) {
+      // A failed autostart must not prevent activation: the user can still start
+      // it manually from the workbench or the bundle page.
+      ctx.logger?.warn?.(`[dsh-magpie] automatic engine start failed: ${String(error?.message ?? error)}`)
+    }
+  }).catch((error) => {
     ctx.logger?.warn?.(`[dsh-magpie] settings load failed: ${String(error?.message ?? error)}`)
   })
 
