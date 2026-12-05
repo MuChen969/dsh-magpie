@@ -8,7 +8,7 @@
 [![version](https://img.shields.io/badge/version-v1.0.1-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
-🌏 [简体中文](README.md) · [English](README.en.md)
+🌏 [简体中文](README.zh.md) · [English](README.en.md)
 
 </div>
 
@@ -119,7 +119,8 @@ DSH-Magpie/
 ├── locale/                # English & Chinese display metadata
 ├── docs/DETAIL.md         # Plugin detail page document
 ├── icon.svg               # Plugin icon
-└── README.md              # This document (中文: README.md / English: README.en.md)
+├── README.zh.md           # Chinese documentation
+└── README.en.md           # This document
 ```
 
 ## License
