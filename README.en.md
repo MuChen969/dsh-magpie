@@ -8,7 +8,7 @@
 [![version](https://img.shields.io/badge/version-v1.0.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
-🌏 [简体中文](README.zh.md) · [English](README.en.md)
+🌏 [简体中文](README.md) · [English](README.en.md)
 
 </div>
 
@@ -116,7 +116,7 @@ DSH-Magpie/
 ├── cordis.patch.yml       # DSH Loader patch
 ├── locale/                # English & Chinese display metadata
 ├── icon.svg               # Plugin icon
-├── README.zh.md           # Chinese documentation
+├── README.md              # Default documentation (Chinese)
 └── README.en.md           # This document
 ```
 
