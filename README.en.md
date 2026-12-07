@@ -16,11 +16,11 @@
 
 ## Features
 
-Add a **Model workbench** entry to the DSH sidebar. Clicking it shows the official Magpie Web GUI in an iframe in the main area — providers, agents, routes, gateway, usage, desensitization, plugins and more, identical to upstream. Engine installation, startup and configuration are handled entirely inside DSH.
+Add a **Model workbench** entry to the DSH sidebar. Clicking it shows the official Magpie Web GUI in an iframe in the main area — providers, agents, routes, gateway, usage, desensitization, plugins and more, identical to upstream. Engine installation, startup and configuration are handled entirely inside DSH. The workbench shell uses DSH's slots, theme tokens and locale service; the Client subscribes to the host's `theme/change` / `locale/change` events and forwards the light/dark theme and interface language into the iframe with postMessage.
 
 | | |
 |---|---|
-| **🖥️ Official model workbench** | A "Model workbench" sidebar entry whose iframe hosts the official Magpie GUI, with full upstream functionality. |
+| **🖥️ Official model workbench** | A "Model workbench" sidebar entry whose iframe hosts the official Magpie GUI, with full upstream functionality; the workbench follows DSH's theme and language. |
 | **📦 Manual engine install** | The plugin does **not** download anything on activation. In the plugin detail page click **Install engine** to fetch the matching binary from Magpie's official GitHub, verified against the official `SHA256SUMS`; a failed check is rejected. The button is disabled while the engine is installed (uninstall it first to install again). |
 | **🔁 Configurable GitHub mirror** | Set a custom mirror prefix to speed up binary downloads; saved permanently. For security, release metadata and checksums always come from official GitHub. |
 | **🔍 Duplicate detection** | Detects only other Magpie plugins inside DSH and warns you, avoiding duplicated resources. |

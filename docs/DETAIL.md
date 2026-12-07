@@ -16,7 +16,7 @@
 
 ## 功能
 
-在 DSH 侧边栏新增「模型工作台」入口，于主区域以 iframe 承载官方 Magpie Web GUI，功能与官方一致。引擎的安装、启动与配置均在 DSH 内完成。
+在 DSH 侧边栏新增「模型工作台」入口，于主区域以 iframe 承载官方 Magpie Web GUI，功能与官方一致。引擎的安装、启动与配置均在 DSH 内完成。工作台外壳使用 DSH 的 slot、主题 token 与语言服务；Client 订阅宿主的 `theme/change` / `locale/change`，通过 postMessage 把明暗主题与界面语言同步给 iframe 内的官方页面。
 
 | 功能 | 说明 |
 |---|---|

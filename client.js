@@ -188,31 +188,80 @@ window.__ModuleLoader__.load({
     // this bundle's detail page directly, in one step.
     let navigateToBundle = null
 
-    // Same workbench artwork as the package icon (icon.svg), embedded for the sidebar slot.
+    // ---- Host appearance bridge --------------------------------------------
+    // The embedded official GUI is a third-party document, so it cannot read
+    // DSH's theme/locale services. The React shell observes both through the
+    // host services and forwards a small, plain-JSON snapshot into the iframe
+    // via postMessage; the script injected by the Host proxy applies it.
+    const BRIDGE_CHANNEL = 'dsh-magpie:appearance'
+    const appearance = { theme: null, locale: null } // current snapshot sent to every iframe
+    const frameWindows = new Set() // live iframe contentWindows
+
+    // Read the resolved palette from the host theme service. ThemeSnapshot.active
+    // carries `colorScheme` ('light' | 'dark'); `getTheme()` is the current state.
+    function readTheme(ctx) {
+      try {
+        const theme = ctx.get('theme')
+        const snapshot = theme?.getTheme?.()
+        const scheme = snapshot?.active?.colorScheme
+        return scheme === 'dark' || scheme === 'light' ? scheme : null
+      } catch {
+        return null
+      }
+    }
+
+    // LocaleSnapshot.active is the active locale id (e.g. 'zh', 'en').
+    function readLocale(ctx) {
+      try {
+        const locale = ctx.get('locale')
+        const snapshot = locale?.getSnapshot?.()
+        return typeof snapshot?.active === 'string' ? snapshot.active : null
+      } catch {
+        return null
+      }
+    }
+
+    function publishAppearance(ctx, patch) {
+      Object.assign(appearance, patch)
+      const message = { channel: BRIDGE_CHANNEL, theme: appearance.theme, locale: appearance.locale }
+      for (const win of frameWindows) {
+        // The payload is non-sensitive appearance data only. Use '*' because
+        // the desktop shell's effective origin can be opaque; the injected
+        // bridge ignores messages that do not match its exact channel.
+        try { win.postMessage(message, '*') } catch { /* frame gone */ }
+      }
+    }
+
+    function attachFrame(contentWindow) {
+      if (!contentWindow) return () => {}
+      frameWindows.add(contentWindow)
+      // The freshly loaded document misses earlier broadcasts, so seed it once
+      // with the latest snapshot as soon as it signals readiness (or immediately
+      // if it is already there).
+      try { contentWindow.postMessage({ channel: BRIDGE_CHANNEL, theme: appearance.theme, locale: appearance.locale }, '*') } catch { /* frame gone */ }
+      return () => frameWindows.delete(contentWindow)
+    }
+
     // Sidebar glyph: a line-style workbench window with model nodes, matching
     // the outlined icon language of DSH sidebar entries (currentColor stroke).
-    const MAGPIE_SVG = `<svg width="36" height="36" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-<rect x="4" y="6" width="28" height="24" rx="3"/>
-<path d="M4 12 H32"/>
-<circle cx="8.5" cy="9" r="0.6" fill="currentColor" stroke="none"/>
-<rect x="8" y="16" width="8" height="6" rx="1.2"/>
-<rect x="20" y="16" width="8" height="6" rx="1.2"/>
-<path d="M12 22 V26 M24 22 V26"/>
-<circle cx="12" cy="27.5" r="1" fill="currentColor" stroke="none"/>
-<circle cx="24" cy="27.5" r="1" fill="currentColor" stroke="none"/>
-</svg>`
-
-    function MagpieIcon(props) {
-      // The sidebar slot may or may not pass a `size`; fall back to 20px so the
-      // glyph keeps the same optical weight as neighbouring sidebar entries.
-      const raw = props && props.size
-      const size = typeof raw === 'number' && raw > 0 ? raw : 18
-      const svg = MAGPIE_SVG.replace('width="36" height="36"', `width="${size}" height="${size}"`)
-      return h('span', {
-        'aria-hidden': true,
-        style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size, height: size, lineHeight: 0 },
-        dangerouslySetInnerHTML: { __html: svg },
-      })
+    // Built from React elements rather than injected SVG markup so the icon
+    // stays inside the component tree, like the host's own line icons.
+    function MagpieIcon({ size = 18 } = {}) {
+      const s = typeof size === 'number' && size > 0 ? size : 18
+      return h('svg', {
+        width: s, height: s, viewBox: '0 0 36 36', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 2.2, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': true, style: { display: 'block' },
+      },
+        h('rect', { x: 4, y: 6, width: 28, height: 24, rx: 3 }),
+        h('path', { d: 'M4 12 H32' }),
+        h('circle', { cx: 8.5, cy: 9, r: 0.6, fill: 'currentColor', stroke: 'none' }),
+        h('rect', { x: 8, y: 16, width: 8, height: 6, rx: 1.2 }),
+        h('rect', { x: 20, y: 16, width: 8, height: 6, rx: 1.2 }),
+        h('path', { d: 'M12 22 V26 M24 22 V26' }),
+        h('circle', { cx: 12, cy: 27.5, r: 1, fill: 'currentColor', stroke: 'none' }),
+        h('circle', { cx: 24, cy: 27.5, r: 1, fill: 'currentColor', stroke: 'none' }),
+      )
     }
 
     // ---- Shared fetch helpers ---------------------------------------------
@@ -309,12 +358,11 @@ window.__ModuleLoader__.load({
         return unsubscribe
       }, [])
 
-      const svg = MAGPIE_SVG.replace('width="36" height="36"', `width="${size}" height="${size}"`)
       return h('span', {
         style: { position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size, height: size, lineHeight: 0 },
       },
         h('style', {}, SIDEBAR_STATUS_CSS),
-        h('span', { 'aria-hidden': true, dangerouslySetInnerHTML: { __html: svg } }),
+        h(MagpieIcon, { size }),
         status
           ? h('span', {
               className: 'dsh-magpie-side-dot' + (status.pulse ? ' dsh-magpie-side-dot--pulse' : ''),
@@ -335,6 +383,8 @@ window.__ModuleLoader__.load({
       const [state, setState] = React.useState('checking') // checking | need-install | starting | ready
       const [modelsSync, setModelsSync] = React.useState(null) // null | { busy, result, error }
       const modelsToastTimer = React.useRef(null)
+      const frameRef = React.useRef(null)
+      const detachRef = React.useRef(null)
 
       function notifyModels(result) {
         setModelsSync(result)
@@ -343,6 +393,7 @@ window.__ModuleLoader__.load({
       }
       React.useEffect(() => () => {
         if (modelsToastTimer.current) clearTimeout(modelsToastTimer.current)
+        if (detachRef.current) detachRef.current()
       }, [])
 
       // Manual model sync (the engine also auto-syncs once on start; this is
@@ -447,6 +498,19 @@ window.__ModuleLoader__.load({
           : null,
         url
           ? h('iframe', {
+              ref: (node) => {
+                if (detachRef.current) detachRef.current()
+                detachRef.current = null
+                frameRef.current = node
+                if (node) detachRef.current = attachFrame(node.contentWindow)
+              },
+              // A full document navigation replaces contentWindow; re-attach
+              // on every load so the new document receives the seed/broadcasts.
+              onLoad: (event) => {
+                if (detachRef.current) detachRef.current()
+                frameRef.current = event.currentTarget
+                detachRef.current = attachFrame(event.currentTarget.contentWindow)
+              },
               src: url,
               title: t('panel.title'),
               // SECURITY: the GUI is served from this DSH origin, so
@@ -641,13 +705,17 @@ window.__ModuleLoader__.load({
     // 按钮区右对齐并分隔；取消 outline、确认 primary 覆盖为错误色；
     // 打开时聚焦取消、Esc 关闭、焦点回到触发元素。
     function TrashIcon({ size = 13 }) {
-      return h('span', {
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round',
         'aria-hidden': true,
-        style: { display: 'inline-flex', flex: '0 0 auto', width: size, height: size, color: 'var(--dsw-alias-state-error-primary)', lineHeight: 0 },
-        dangerouslySetInnerHTML: {
-          __html: `<svg style="display:block" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/><path d="M19 6l-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6"/><path d="M10 11v6M14 11v6"/></svg>`,
-        },
-      })
+        style: { display: 'block', flex: '0 0 auto', color: 'var(--dsw-alias-state-error-primary)' },
+      },
+        h('path', { d: 'M3 6h18' }),
+        h('path', { d: 'M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2' }),
+        h('path', { d: 'M19 6l-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6' }),
+        h('path', { d: 'M10 11v6M14 11v6' }),
+      )
     }
 
     function UninstallEngineDialog({ onCancel, onConfirm, busy }) {
@@ -696,10 +764,15 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'dsh-magpie-modal__close', 'aria-label': t('dialog.close'),
                 disabled: busy, onClick: onCancel,
-                dangerouslySetInnerHTML: {
-                  __html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+              },
+                h('svg', {
+                  width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none',
+                  stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round',
+                  'aria-hidden': true, style: { display: 'block' },
                 },
-              }),
+                  h('path', { d: 'M6 6l12 12M18 6 6 18' }),
+                ),
+              ),
             ),
             h('p', { id: 'dsh-magpie-uninstall-engine-desc', className: 'dsh-magpie-modal__desc' },
               t('dialog.desc')),
@@ -724,10 +797,13 @@ window.__ModuleLoader__.load({
       return h('span', {
         'aria-hidden': true,
         className: 'dsh-magpie-status__check',
-        dangerouslySetInnerHTML: {
-          __html: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>',
-        },
-      })
+      },
+        h('svg', {
+          width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none',
+          stroke: 'currentColor', strokeWidth: 2.4, strokeLinecap: 'round', strokeLinejoin: 'round',
+          style: { display: 'block' },
+        }, h('path', { d: 'M20 6 9 17l-5-5' })),
+      )
     }
 
     function InstalledStatus({ info }) {
@@ -990,13 +1066,42 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale'],
+      // `theme` is a hard dependency: the appearance bridge seeds the embedded
+      // GUI from the current palette during apply(), so the theme service must
+      // be registered before this plugin starts.
+      inject: ['slots', 'locale', 'theme'],
       apply(ctx) {
         // Register this plugin's dictionaries, then bind a translator. The
         // service re-reads the active locale on every projection, so the panel
         // follows a language switch without re-registering.
         ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'dsh-magpie: dictionaries')
         t = ctx.locale.bind(LOCALE_NS)
+
+        // Seed the appearance bridge from the host's current snapshot, then
+        // keep it in sync with the official theme/locale change events. Both
+        // listeners are effects owned by this plugin's context.
+        publishAppearance(ctx, { theme: readTheme(ctx), locale: readLocale(ctx) })
+        ctx.effect(() => ctx.on('theme/change', (snapshot) => {
+          publishAppearance(ctx, { theme: snapshot?.active?.colorScheme ?? null })
+        }), 'dsh-magpie: theme bridge')
+        ctx.effect(() => ctx.on('locale/change', (snapshot) => {
+          publishAppearance(ctx, { locale: typeof snapshot?.active === 'string' ? snapshot.active : null })
+        }), 'dsh-magpie: locale bridge')
+        // A freshly loaded GUI document asks for the current snapshot. The
+        // message is scoped to our own channel and only accepted from the
+        // iframe this plugin created (same-origin check).
+        ctx.effect(() => {
+          const onMessage = (event) => {
+            // Accept the handshake only from an iframe this plugin currently
+            // tracks, so another same-origin frame cannot drive the bridge.
+            if (!frameWindows.has(event.source)) return
+            const data = event.data
+            if (!data || data.channel !== `${BRIDGE_CHANNEL}:ready`) return
+            publishAppearance(ctx, {})
+          }
+          window.addEventListener('message', onMessage)
+          return () => window.removeEventListener('message', onMessage)
+        }, 'dsh-magpie: iframe appearance handshake')
 
         // DSH exposes an official navigation service from the Plugins panel.
         // It is provided only while that panel is mounted AND the current peer

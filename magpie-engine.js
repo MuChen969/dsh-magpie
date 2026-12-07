@@ -1122,6 +1122,38 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
 function browserBridge(mount) {
   return `(() => {
 const prefix = ${JSON.stringify(mount)};
+// ---- Host appearance bridge ------------------------------------------------
+// The React shell observes DSH's theme/locale services and posts a small JSON
+// snapshot here. Mirror the host's palette flag (body[data-ds-dark-theme],
+// the exact attribute the host presenter toggles) and the active language onto
+// this document. Magpie's own stylesheet decides how to use these signals; the
+// plugin never rewrites the third-party GUI's styles or markup.
+const APPEARANCE = ${JSON.stringify('dsh-magpie:appearance')};
+let latestAppearance = null;
+const applyAppearance = data => {
+  if (!data || data.channel !== APPEARANCE) return;
+  latestAppearance = data;
+  // This bridge runs in <head>: document.body may not exist yet when the
+  // parent answers the handshake. Re-apply on DOMContentLoaded below.
+  if (document.body && (data.theme === 'dark' || data.theme === 'light')) {
+    document.body.toggleAttribute('data-ds-dark-theme', data.theme === 'dark');
+    document.documentElement.style.colorScheme = data.theme;
+  }
+  if (typeof data.locale === 'string' && data.locale) {
+    document.documentElement.lang = data.locale;
+  }
+};
+// Install the message handler defensively: a failure here must never prevent
+// the URL rewrites below from being installed.
+try {
+window.addEventListener('message', event => {
+  if (event.source !== window.parent) return;
+  applyAppearance(event.data);
+});
+window.addEventListener('DOMContentLoaded', () => applyAppearance(latestAppearance));
+try { window.parent.postMessage({ channel: APPEARANCE + ':ready' }, '*'); } catch {}
+} catch {}
+
 const rewrite = value => {
   if (typeof value !== 'string' && !(value instanceof URL)) return value;
   const text = String(value);
