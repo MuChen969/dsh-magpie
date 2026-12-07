@@ -95,8 +95,6 @@
 | `POST /api/dsh-magpie/start` / `stop` / `reset` | 启动 / 停止 / 重置引擎 |
 | `POST /api/dsh-magpie/load-models` | 手动从内置引擎拉取模型列表并合并同步到 DSH 的 `magpie` provider（仅调用时执行） |
 
-更详细的运行机制见 [docs/DETAIL.md](docs/DETAIL.md)。
-
 ## 常见问题
 
 | 现象 | 说明与处理 |
@@ -119,7 +117,6 @@ DSH-Magpie/
 ├── client.js              # Client 端：侧边栏入口、iframe 面板、插件页安装/配置卡片、工具栏「加载模型」
 ├── cordis.patch.yml       # DSH Loader 补丁
 ├── locale/                # 中英文显示元数据
-├── docs/DETAIL.md         # 插件详情页说明
 ├── icon.svg               # 插件图标
 ├── README.md              # 默认说明（本文件）
 ├── README.zh.md           # 中文说明

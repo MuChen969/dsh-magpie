@@ -93,8 +93,6 @@ All endpoints only accept loopback addresses (`127.0.0.1` / `localhost`):
 | `POST /api/dsh-magpie/start` / `stop` / `reset` | Start / stop / reset the engine |
 | `POST /api/dsh-magpie/load-models` | Manually pull models from the built-in engine and merge into DSH's `magpie` provider (runs only when called) |
 
-See [docs/DETAIL.md](docs/DETAIL.md) for more implementation details.
-
 ## FAQ
 
 | Symptom | Explanation & fix |
@@ -117,7 +115,6 @@ DSH-Magpie/
 ├── client.js              # Client: sidebar entry, iframe panel, install/config card, toolbar "Load models"
 ├── cordis.patch.yml       # DSH Loader patch
 ├── locale/                # English & Chinese display metadata
-├── docs/DETAIL.md         # Plugin detail page document
 ├── icon.svg               # Plugin icon
 ├── README.zh.md           # Chinese documentation
 └── README.en.md           # This document
