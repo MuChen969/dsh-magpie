@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "模型工作台",
-    "description": "在 DeepSeek Harness 中嵌入官方 Magpie 模型管理工作台。引擎经 SHA-256 校验后安装，随 DSH 启动自动运行并同步模型；支持配置 GitHub 镜像、手动加载模型及卸载引擎。工作台跟随 DSH 的明暗主题与界面语言。"
+    "description": "在 DeepSeek Harness 中嵌入官方 Magpie 模型管理工作台。引擎经 SHA-256 校验后安装，随 DSH 启动自动运行并同步模型；支持配置 GitHub 镜像、手动加载模型及卸载引擎。工作台跟随 DSH 的明暗主题与界面语言。",
+    "detail": "docs/DETAIL.md"
   }
 }

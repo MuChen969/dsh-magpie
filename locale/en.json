@@ -1,6 +1,7 @@
 {
   "meta": {
     "title": "Model workbench",
-    "description": "Embeds the official Magpie model management workbench in DeepSeek Harness. The engine is installed after SHA-256 verification, starts automatically with DSH, and synchronizes models. GitHub mirror configuration, manual model loading, and engine uninstallation are supported. The workbench follows DSH's light/dark theme and interface language."
+    "description": "Embeds the official Magpie model management workbench in DeepSeek Harness. The engine is installed after SHA-256 verification, starts automatically with DSH, and synchronizes models. GitHub mirror configuration, manual model loading, and engine uninstallation are supported. The workbench follows DSH's light/dark theme and interface language.",
+    "detail": "docs/DETAIL.md"
   }
 }
