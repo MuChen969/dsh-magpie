@@ -5,7 +5,7 @@
 > 在 DeepSeek Harness 中嵌入官方 Magpie 模型管理工作台。
 
 [![DSH Web Plugin](https://img.shields.io/badge/DSH-Web%20Plugin-2563eb.svg)](https://github.com/MuChen969/dsh-magpie)
-[![version](https://img.shields.io/badge/version-v1.0.1-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
+[![version](https://img.shields.io/badge/version-v1.0.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](#许可)
 
 🌏 [简体中文](../README.zh.md) · [English](../README.en.md)
