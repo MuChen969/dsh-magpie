@@ -275,7 +275,33 @@ export function apply(ctx) {
   // Instead: after a remove settles we wait briefly, cancel on any following
   // install, and finally confirm with listBundles() that the bundle is really
   // gone before performing the destructive purge.
-  const eventHost = ctx.root ?? ctx
+  // DSH 0.2.x exposed `ctx.root` (the shared root context); DSH 0.3.0 removed
+  // it, so a bare `ctx.root` read now throws "cannot get property 'root'
+  // without inject" and blocks activation. The root context is still shared
+  // across every scoped context under cordis's registered `cordis.root`
+  // symbol: any symbol property passes the context proxy straight to
+  // Reflect.get (never the inject gate), so we can reach it without importing
+  // @deepseek-ai/cordis. Root-emitted `plugin-manager/operation` is only heard
+  // by a listener registered on the root context, so the listener is attached
+  // there; the authoritative listBundles() gate below still protects the
+  // destructive purge even if resolution falls back to this context.
+  const CORDIS_ROOT = Symbol.for('cordis.root')
+  function resolveRoot() {
+    try {
+      const root = ctx[CORDIS_ROOT]
+      if (root && typeof root.on === 'function' && typeof root.parallel === 'function') return root
+    } catch {
+      // Symbol accessor unavailable on this runtime.
+    }
+    try {
+      const root = ctx.root
+      if (root && root !== ctx && typeof root.on === 'function') return root
+    } catch {
+      // 0.3.0: `ctx.root` is no longer an accessible property.
+    }
+    return ctx
+  }
+  const eventHost = resolveRoot()
   const pluginManager = ctx.pluginManager ?? eventHost.pluginManager
   let removeStarted = false
   let purgeDone = false
