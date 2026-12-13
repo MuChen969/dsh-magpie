@@ -440,19 +440,20 @@ export function apply(ctx) {
   }
 
   function mergeModels(existing, mapped) {
-    const byId = new Map()
+    const existingById = new Map()
     for (const model of Array.isArray(existing) ? existing : []) {
       if (model && typeof model.id === 'string' && model.id !== PLACEHOLDER_MODEL_ID) {
-        byId.set(model.id, model)
+        existingById.set(model.id, model)
       }
     }
+    const byId = new Map()
     let added = 0
     let updated = 0
     const mappedIds = new Set()
     for (const model of mapped) {
       if (mappedIds.has(model.id)) continue
       mappedIds.add(model.id)
-      const previous = byId.get(model.id)
+      const previous = existingById.get(model.id)
       if (!previous) {
         added++
         byId.set(model.id, model)
@@ -468,7 +469,11 @@ export function apply(ctx) {
       if (changed) updated++
       byId.set(model.id, merged)
     }
-    return { models: [...byId.values()], added, updated }
+    let removed = 0
+    for (const id of existingById.keys()) {
+      if (!mappedIds.has(id)) removed++
+    }
+    return { models: [...byId.values()], added, updated, removed }
   }
 
   function buildProviderPatch(current, base, models, hasGatewayModels) {
@@ -558,7 +563,7 @@ export function apply(ctx) {
     }
     const descriptor = providerDescriptor()
     const current = descriptor?.value && typeof descriptor.value === 'object' ? descriptor.value : {}
-    const { models, added, updated } = mergeModels(current.models, gateway.mapped)
+    const { models, added, updated, removed } = mergeModels(current.models, gateway.mapped)
     const patch = {
       baseURL: base,
       models,
@@ -581,7 +586,7 @@ export function apply(ctx) {
         ctx.logger?.warn?.(`[dsh-magpie] could not ensure gateway credential: ${credentialError}`)
       }
     }
-    ctx.logger?.info?.(`[dsh-magpie] loaded ${gateway.mapped.length} models from ${gateway.url} (added ${added}, updated ${updated})`)
+    ctx.logger?.info?.(`[dsh-magpie] loaded ${gateway.mapped.length} models from ${gateway.url} (added ${added}, updated ${updated}, removed ${removed})`)
     return {
       ok: credentialOk,
       source: base,
@@ -589,6 +594,7 @@ export function apply(ctx) {
       usable: gateway.mapped.length,
       added,
       updated,
+      removed,
       total: models.length,
       credentialOk,
       credentialError,

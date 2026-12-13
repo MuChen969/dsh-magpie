@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
       'panel.needInstallDesc': '请点击下方按钮前往插件详情页安装引擎。',
       'panel.needInstallAction': '安装引擎',
       'panel.navUnavailable': '未找到插件导航服务。请点击左侧边栏的「插件」，在列表中选择 DSH-Magpie 打开详情页后安装引擎。',
-      'panel.syncDone': '已从内置引擎同步 {fetched} 个模型（新增 {added}，更新 {updated}）',
+      'panel.syncDone': '已从内置引擎同步 {fetched} 个模型（新增 {added}，更新 {updated}，移除 {removed}）',
       'panel.syncFailed': '加载模型失败：{error}',
 
       'status.failed': '状态获取失败',
@@ -101,7 +101,7 @@ window.__ModuleLoader__.load({
       'panel.needInstallDesc': 'Open the bundle details page to install the engine.',
       'panel.needInstallAction': 'Install engine',
       'panel.navUnavailable': 'Plugin navigation is unavailable. Open Plugins from the left sidebar, select DSH-Magpie, and install the engine from its details page.',
-      'panel.syncDone': 'Synced {fetched} models from the built-in engine ({added} added, {updated} updated)',
+      'panel.syncDone': 'Synced {fetched} models from the built-in engine ({added} added, {updated} updated, {removed} removed)',
       'panel.syncFailed': 'Model sync failed: {error}',
 
       'status.failed': 'Status unavailable',
@@ -349,7 +349,7 @@ window.__ModuleLoader__.load({
           if (!data.ok) throw new Error(data.error || t('panel.syncFailed', { error: '' }))
           notifyModels({
             busy: false,
-            result: t('panel.syncDone', { fetched: data.fetched, added: data.added, updated: data.updated }),
+            result: t('panel.syncDone', { fetched: data.fetched, added: data.added, updated: data.updated, removed: data.removed ?? 0 }),
             error: null,
           })
         } catch (err) {
