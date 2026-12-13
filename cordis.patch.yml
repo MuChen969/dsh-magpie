@@ -1,14 +1,3 @@
 - insert:
     - id: dsh-magpie
       name: 'dsh-magpie'
-    - id: llm-pi-ai-magpie
-      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
-      config:
-        provider: magpie
-        displayName: Magpie
-        api: openai-completions
-        baseURL: http://127.0.0.1:3425/v1
-        apiKeyEnv: MAGPIE_GATEWAY_KEY
-        models:
-          - id: magpie-loading
-            name: Magpie
