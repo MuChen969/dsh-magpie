@@ -409,13 +409,25 @@ export function apply(ctx) {
 
 
   let syncInFlight = null
+  let autoSyncedToken = null
+  let engineGeneration = 0
+  let lastEmptySyncAt = 0
+  const EMPTY_SYNC_COOLDOWN_MS = 60000
+
+  function bumpEngineGeneration() {
+    engineGeneration++
+    autoSyncedToken = null
+    lastEmptySyncAt = 0
+  }
+  function currentSyncToken() {
+    const s = engine.status()
+    if (s.state !== 'ready' || !s.gatewayUrl) return null
+    return `${engineGeneration}:${s.gatewayUrl}`
+  }
 
   async function syncModelsFromEngine() {
     if (syncInFlight) return syncInFlight
     syncInFlight = (async () => {
-      const descriptor = (ctx.settings?.describe?.() ?? [])
-        .find((row) => row && row.ns === MAGPIE_PROVIDER_ROW)
-
       const live = engine.status()
       if (live.state !== 'ready' || !live.gatewayUrl) {
         throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
@@ -441,27 +453,40 @@ export function apply(ctx) {
       const payload = await response.json()
       const data = Array.isArray(payload?.data) ? payload.data : []
       const mapped = data.map(toDshModel).filter(Boolean)
-      if (mapped.length === 0) throw new Error('Magpie 网关未返回任何可用模型')
+      if (mapped.length === 0) {
+        lastEmptySyncAt = Date.now()
+        throw new Error('Magpie 网关未返回任何可用模型')
+      }
 
+      const descriptor = (ctx.settings?.describe?.() ?? [])
+        .find((row) => row && row.ns === MAGPIE_PROVIDER_ROW)
       if (!descriptor) {
         throw new Error('DSH 未加载 Magpie provider row，无法写入模型路由。请在设置中确认 llm-pi-ai 插件已启用后重启 DSH。')
       }
       const current = descriptor.value && typeof descriptor.value === 'object' ? descriptor.value : {}
       const existing = Array.isArray(current.models) ? current.models : []
-      const byId = new Map()
+      const existingById = new Map()
       for (const model of existing) {
-        if (model && typeof model.id === 'string' && model.id !== PLACEHOLDER_MODEL_ID) byId.set(model.id, model)
+        if (model && typeof model.id === 'string' && model.id !== PLACEHOLDER_MODEL_ID) {
+          existingById.set(model.id, model)
+        }
       }
+      const byId = new Map()
       let added = 0
       let updated = 0
       for (const model of mapped) {
-        if (byId.has(model.id)) {
+        if (existingById.has(model.id)) {
           updated++
-          byId.set(model.id, { ...byId.get(model.id), ...model })
+          byId.set(model.id, { ...existingById.get(model.id), ...model })
         } else {
           added++
           byId.set(model.id, model)
         }
+      }
+      const mappedIds = new Set(mapped.map((model) => model.id))
+      let removed = 0
+      for (const id of existingById.keys()) {
+        if (!mappedIds.has(id)) removed++
       }
       const models = [...byId.values()]
 
@@ -490,42 +515,49 @@ export function apply(ctx) {
           ctx.logger?.warn?.(`[dsh-magpie] could not ensure gateway credential: ${String(error?.message ?? error)}`)
         }
       }
-      ctx.logger?.info?.(`[dsh-magpie] loaded ${mapped.length} models from ${url} (added ${added}, updated ${updated})`)
+      ctx.logger?.info?.(`[dsh-magpie] loaded ${mapped.length} models from ${url} (added ${added}, updated ${updated}, removed ${removed})`)
       return {
         ok: true,
         source: base,
         fetched: mapped.length,
         added,
         updated,
+        removed,
         total: models.length,
       }
     })().finally(() => { syncInFlight = null })
     return syncInFlight
   }
 
-  let autoSyncedToken = null
-  let engineGeneration = 0
-  function bumpEngineGeneration() {
-    engineGeneration++
-    autoSyncedToken = null
-  }
-  async function syncIfEngineChanged() {
-    if (disposed) return
-    const s = engine.status()
-    if (s.state !== 'ready' || !s.gatewayUrl) return
-    const token = `${engineGeneration}:${s.gatewayUrl}`
-    if (autoSyncedToken === token) return
-    autoSyncedToken = token
+  async function performSync() {
+    const token = currentSyncToken()
+    if (!token) throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
     try {
       const result = await syncModelsFromEngine()
-      ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.fetched} models after engine start (${s.gatewayUrl})`)
+      autoSyncedToken = token
+      lastEmptySyncAt = 0
+      return result
     } catch (error) {
       if (autoSyncedToken === token) autoSyncedToken = null
+      throw error
+    }
+  }
+
+  async function syncIfEngineChanged() {
+    if (disposed) return
+    const token = currentSyncToken()
+    if (!token) return
+    if (autoSyncedToken === token) return
+    if (lastEmptySyncAt && Date.now() - lastEmptySyncAt < EMPTY_SYNC_COOLDOWN_MS) return
+    try {
+      const result = await performSync()
+      ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.fetched} models after engine start (${currentSyncToken()})`)
+    } catch (error) {
       diag(`auto-sync failed: ${String(error?.message ?? error)}`)
       ctx.logger?.warn?.(`[dsh-magpie] auto model sync after engine start failed: ${String(error?.message ?? error)}`)
     }
   }
-  function autoSyncAfterStart() {
+  function requestSync() {
     void syncIfEngineChanged()
   }
 
@@ -536,7 +568,7 @@ export function apply(ctx) {
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
       if (!admit(req, res)) return
       try {
-        const result = await syncModelsFromEngine()
+        const result = await performSync()
         sendJson(res, 200, result)
       } catch (error) {
         sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
@@ -613,7 +645,7 @@ export function apply(ctx) {
         if (disposed || epoch !== operationEpoch) return
         bumpEpoch()
         ctx.logger?.info?.(`[dsh-magpie] manual install finished: ${result.tag}`)
-        autoSyncAfterStart()
+        requestSync()
       }).catch((error) => {
         ctx.logger?.warn?.(`[dsh-magpie] manual install failed: ${String(error?.message ?? error)}`)
       })
@@ -693,7 +725,7 @@ export function apply(ctx) {
           return sendJson(res, 503, { ok: false, error: String(error?.message ?? error) })
         }
       }
-      autoSyncAfterStart()
+      requestSync()
       sendJson(res, 200, { ok: true, url: `${UI_MOUNT}/` })
     },
   })
@@ -716,7 +748,7 @@ export function apply(ctx) {
           if (engine.status().state === 'ready') break
           await new Promise((resolve) => setTimeout(resolve, 150))
         }
-        if (engine.status().state === 'ready') autoSyncAfterStart()
+        if (engine.status().state === 'ready') requestSync()
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
             await engine.proxy(req, res, upstreamPath + url.search)
@@ -727,7 +759,7 @@ export function apply(ctx) {
             if (attempt === 2) throw error
             if (epochChanged(epoch)) throw new Error('engine changed during GUI request; retry')
             await engine.start()
-            if (engine.status().state === 'ready') autoSyncAfterStart()
+            if (engine.status().state === 'ready') requestSync()
             await new Promise((resolve) => setTimeout(resolve, 150))
           }
         }
@@ -750,7 +782,7 @@ export function apply(ctx) {
           if (action === 'start') {
             const s = await engine.start()
             bumpEpoch()
-            if (s.state === 'ready') autoSyncAfterStart()
+            if (s.state === 'ready') requestSync()
             sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/`, error: s.error })
           } else if (action === 'stop') {
             bumpEpoch()
@@ -765,7 +797,7 @@ export function apply(ctx) {
             if (epochChanged(epoch)) throw new Error('engine changed during reset; retry')
             const s = await engine.start()
             bumpEpoch()
-            if (s.state === 'ready') autoSyncAfterStart()
+            if (s.state === 'ready') requestSync()
             sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/` })
           }
         } catch (error) {
