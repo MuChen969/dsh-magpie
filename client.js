@@ -1,27 +1,9 @@
-/**
- * @local/dsh-magpie — Client half (manual-install edition).
- *
- * 1. Keeps the 模型工作台 sidebar entry with the official Magpie GUI iframe.
- * 2. Adds an installation / settings card to the bundle's own page in Plugins
- *    (slot `plugins.bundle.config`, key = package name). The card lets the user
- *    manually download the Magpie binary, configure a GitHub mirror, see a
- *    duplicate-install warning and start/stop the engine.
- *
- * Uninstall is handled entirely by DSH's official plugin manager: removing this
- * bundle calls the Host disposer, which only stops the child process. This UI
- * never deletes data under DSH_HOME.
- */
-
 window.__ModuleLoader__.load({
   id: 'dsh-magpie',
   factory(require) {
     const React = require('react')
     const h = React.createElement
 
-    // ---- Localized UI strings ----------------------------------------------
-    // DSH requires visible UI text to go through the Client locale service, so
-    // every string below is registered as a dictionary and read through `t`.
-    // `zh` and `en` are complete; the service falls back to `en` otherwise.
 
     const LOCALE_NS = 'dsh-magpie'
 
@@ -180,25 +162,14 @@ window.__ModuleLoader__.load({
     const API_BASE = '/api/dsh-magpie'
     const BUNDLE_NAME = 'dsh-magpie'
 
-    // Bound in apply() from DSH's locale service. Every visible string goes
-    // through `t` so the panel follows the active language.
     let t = (key) => key
 
-    // Set in apply() from DSH's official reflection service. Calling it opens
-    // this bundle's detail page directly, in one step.
     let navigateToBundle = null
 
-    // ---- Host appearance bridge --------------------------------------------
-    // The embedded official GUI is a third-party document, so it cannot read
-    // DSH's theme/locale services. The React shell observes both through the
-    // host services and forwards a small, plain-JSON snapshot into the iframe
-    // via postMessage; the script injected by the Host proxy applies it.
     const BRIDGE_CHANNEL = 'dsh-magpie:appearance'
-    const appearance = { theme: null, locale: null } // current snapshot sent to every iframe
-    const frameWindows = new Set() // live iframe contentWindows
+    const appearance = { theme: null, locale: null }
+    const frameWindows = new Set()
 
-    // Read the resolved palette from the host theme service. ThemeSnapshot.active
-    // carries `colorScheme` ('light' | 'dark'); `getTheme()` is the current state.
     function readTheme(ctx) {
       try {
         const theme = ctx.get('theme')
@@ -210,7 +181,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // LocaleSnapshot.active is the active locale id (e.g. 'zh', 'en').
     function readLocale(ctx) {
       try {
         const locale = ctx.get('locale')
@@ -225,27 +195,17 @@ window.__ModuleLoader__.load({
       Object.assign(appearance, patch)
       const message = { channel: BRIDGE_CHANNEL, theme: appearance.theme, locale: appearance.locale }
       for (const win of frameWindows) {
-        // The payload is non-sensitive appearance data only. Use '*' because
-        // the desktop shell's effective origin can be opaque; the injected
-        // bridge ignores messages that do not match its exact channel.
-        try { win.postMessage(message, '*') } catch { /* frame gone */ }
+        try { win.postMessage(message, '*') } catch { }
       }
     }
 
     function attachFrame(contentWindow) {
       if (!contentWindow) return () => {}
       frameWindows.add(contentWindow)
-      // The freshly loaded document misses earlier broadcasts, so seed it once
-      // with the latest snapshot as soon as it signals readiness (or immediately
-      // if it is already there).
-      try { contentWindow.postMessage({ channel: BRIDGE_CHANNEL, theme: appearance.theme, locale: appearance.locale }, '*') } catch { /* frame gone */ }
+      try { contentWindow.postMessage({ channel: BRIDGE_CHANNEL, theme: appearance.theme, locale: appearance.locale }, '*') } catch { }
       return () => frameWindows.delete(contentWindow)
     }
 
-    // Sidebar glyph: a line-style workbench window with model nodes, matching
-    // the outlined icon language of DSH sidebar entries (currentColor stroke).
-    // Built from React elements rather than injected SVG markup so the icon
-    // stays inside the component tree, like the host's own line icons.
     function MagpieIcon({ size = 18 } = {}) {
       const s = typeof size === 'number' && size > 0 ? size : 18
       return h('svg', {
@@ -264,7 +224,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // ---- Shared fetch helpers ---------------------------------------------
     async function apiGet(path) {
       const r = await fetch(`${API_BASE}${path}`, { headers: { accept: 'application/json' } })
       return r.json()
@@ -278,16 +237,13 @@ window.__ModuleLoader__.load({
       return r.json()
     }
 
-    // ---- 共享引擎状态 -------------------------------------------------------
-    // 侧边栏状态点与插件页安装卡片共用同一份状态快照。本地发起的启停操作
-    // 先发布过渡态，请求完成后立即发布真实状态，避免极快启停时轮询错过变化。
     const statusState = { snapshot: null, failed: false, listeners: new Set() }
 
     function publishStatus(info, failed = false) {
       statusState.snapshot = info
       statusState.failed = Boolean(failed)
       for (const fn of statusState.listeners) {
-        try { fn(statusState.snapshot, statusState.failed) } catch { /* 单个订阅者异常不影响其他订阅者 */ }
+        try { fn(statusState.snapshot, statusState.failed) } catch { }
       }
     }
 
@@ -308,7 +264,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // 本地操作进行中时发布过渡态；保留其余字段以维持状态点语义。
     function publishTransient(engineState) {
       const base = statusState.snapshot && typeof statusState.snapshot === 'object'
         ? statusState.snapshot
@@ -316,11 +271,6 @@ window.__ModuleLoader__.load({
       publishStatus({ ...base, ok: true, engineState }, false)
     }
 
-    // ---- 侧边栏入口：带引擎状态点的图标 ------------------------------------
-    // 状态点严格复用 DSH 主题 token，叠加在官方线性图标右下角；
-    // 组件订阅共享状态，由本地操作即时推送状态变化，不依赖定时轮询。
-    // 样式在此组件内注入：侧边栏条目不经过 WorkbenchPanel / InstallCard，
-    // 因此不能依赖它们内部的 <Styles>。
     const SIDEBAR_STATUS_CSS = `
 .dsh-magpie-side-dot{position:absolute;right:-2px;bottom:-2px;width:6px;height:6px;border-radius:50%;box-shadow:0 0 0 1.5px var(--dsw-alias-bg-base,var(--dsw-alias-bg-layer-1));pointer-events:none}
 .dsh-magpie-side-dot[data-tone='success']{background:var(--dsw-alias-state-success-primary)}
@@ -332,10 +282,6 @@ window.__ModuleLoader__.load({
 @keyframes dsh-magpie-side-dot-pulse{from{opacity:.45}to{opacity:1}}
 `
 
-    // Map the install-status payload to a status dot. Returns null when the
-    // engine binary is not installed (no dot), so the rail keeps its plain
-    // official glyph until Magpie is actually present. Each state carries a
-    // concise label for assistive technology and hover title.
     function sidebarStatus(info, failed) {
       if (failed || !info || info.ok === false) return { tone: 'dimmed', label: t('status.failed') }
       if (!info.installed) return null
@@ -375,13 +321,12 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // ---- 模型工作台面板 ----------------------------------------------------
     function WorkbenchPanel() {
       const [url, setUrl] = React.useState(null)
       const [error, setError] = React.useState(null)
       const [navHint, setNavHint] = React.useState(null)
-      const [state, setState] = React.useState('checking') // checking | need-install | starting | ready
-      const [modelsSync, setModelsSync] = React.useState(null) // null | { busy, result, error }
+      const [state, setState] = React.useState('checking')
+      const [modelsSync, setModelsSync] = React.useState(null)
       const modelsToastTimer = React.useRef(null)
       const frameRef = React.useRef(null)
       const detachRef = React.useRef(null)
@@ -396,8 +341,6 @@ window.__ModuleLoader__.load({
         if (detachRef.current) detachRef.current()
       }, [])
 
-      // Manual model sync (the engine also auto-syncs once on start; this is
-      // the on-demand re-sync button). Not invoked from any effect or timer.
       async function onLoadModels() {
         if (modelsSync?.busy) return
         setModelsSync({ busy: true, result: null, error: null })
@@ -414,13 +357,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      // Navigate to this bundle's own install card.
-      // Only the official `pluginNavigation` service is used. The previous
-      // fallback scanned the whole document for buttons whose text contained a
-      // given substring and clicked them; that can hit an unrelated control
-      // (a row whose title reads "卸载 DSH-Magpie", for instance) and DSH's
-      // plugin rules forbid reading another plugin's DOM to estimate placement.
-      // When the service is unavailable the user gets an explicit instruction.
       function openInstallPage() {
         if (typeof navigateToBundle === 'function' && navigateToBundle(BUNDLE_NAME)) {
           setNavHint(null)
@@ -431,7 +367,6 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         let alive = true
-        // First check whether the embedded binary is installed at all.
         apiGet('/install/status').then((info) => {
           if (!alive) return
           publishStatus(info, !info || info.ok === false)
@@ -465,7 +400,6 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'dsh-magpie-workbench' },
         h(Styles),
-        // 面板工具栏：左侧「加载模型」手动同步，右侧「插件详情」
         h('div', { className: 'dsh-magpie-toolbar' },
           h('button', {
             className: btnClass('ghost', 'sm'),
@@ -504,8 +438,6 @@ window.__ModuleLoader__.load({
                 frameRef.current = node
                 if (node) detachRef.current = attachFrame(node.contentWindow)
               },
-              // A full document navigation replaces contentWindow; re-attach
-              // on every load so the new document receives the seed/broadcasts.
               onLoad: (event) => {
                 if (detachRef.current) detachRef.current()
                 frameRef.current = event.currentTarget
@@ -513,17 +445,6 @@ window.__ModuleLoader__.load({
               },
               src: url,
               title: t('panel.title'),
-              // SECURITY: the GUI is served from this DSH origin, so
-              // `allow-same-origin` makes the embedded third-party page a real
-              // document of the DSH origin — it can read DSH storage and call
-              // DSH HTTP routes. That is a known, documented limitation of this
-              // plugin, not an accident: serving the GUI from its own loopback
-              // origin made the iframe render blank inside DSH's Electron
-              // window and had to be reverted. The sandbox still blocks
-              // popups, top navigation and pointer lock, and the plugin never
-              // treats the GUI as trusted. See README "安全边界".
-              // `allow-popups-to-escape-sandbox` is deliberately NOT set: it
-              // would let the embedded GUI spawn a window outside the sandbox.
               sandbox: 'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads',
               style: { flex: 1, width: '100%', border: 0, background: 'var(--dsw-alias-bg-base)' },
               allow: 'clipboard-read; clipboard-write; fullscreen',
@@ -547,8 +468,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // ---- 插件管理页：安装 / 设置卡片 --------------------------------------
-    // A tiny inline spinner used by buttons while an action is in flight.
     function Spinner({ small }) {
       return h('span', {
         'aria-hidden': true,
@@ -556,8 +475,6 @@ window.__ModuleLoader__.load({
         style: { verticalAlign: '-3px', marginRight: '6px' },
       })
     }
-    // Download progress bar: determinate when the server reports a total,
-    // indeterminate shimmer when only bytes received are known.
     function DownloadProgress({ progress }) {
       const received = Number(progress?.received) || 0
       const total = Number(progress?.total) || 0
@@ -578,11 +495,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // ---- DSH 官方风格样式 --------------------------------------------------
-    // 复刻自已安装 DSH 0.2.2-rc.5 的 primitives 构建产物与官方插件管理页样式。
-    // 参照 DSH 开发规范：不 require primitives 包，只复刻 markup/CSS，
-    // 只保留主题 token；结构性 token 与扩展 alias 均提供 fallback。
-    // 官方引擎 GUI（下方 iframe）不受这些样式影响。
     const MAGPIE_CSS = `
 /* ---- Button：对齐官方 Button primitive ---- */
 .dsh-magpie-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:4px;border:none;border-radius:var(--dsw-radius-md,6px);cursor:pointer;font:inherit;font-size:14px;line-height:22px;color:var(--dsw-alias-label-primary);background:transparent;padding:0 14px;transition:background .14s ease,border-color .14s ease}
@@ -692,7 +604,6 @@ window.__ModuleLoader__.load({
 }
 `
 
-    // 官方风格 Button 的类名拼装；Styles 在两个面板内各自注入一次样式。
     function btnClass(...parts) {
       return ['dsh-magpie-btn', ...parts.filter(Boolean).map((p) => 'dsh-magpie-btn--' + p)].join(' ')
     }
@@ -700,10 +611,6 @@ window.__ModuleLoader__.load({
       return h('style', {}, MAGPIE_CSS)
     }
 
-    // ---- 卸载引擎确认框：对齐官方插件管理页 ConfirmDialog -----------------
-    // 官方风格：标题「卸载「X」？」无图标 + 一句精准描述；标题与描述成组，
-    // 按钮区右对齐并分隔；取消 outline、确认 primary 覆盖为错误色；
-    // 打开时聚焦取消、Esc 关闭、焦点回到触发元素。
     function TrashIcon({ size = 13 }) {
       return h('svg', {
         width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
@@ -725,7 +632,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const previouslyFocused = document.activeElement
         cancelRef.current?.focus()
-        return () => { try { previouslyFocused?.focus?.() } catch { /* element may be gone */ } }
+        return () => { try { previouslyFocused?.focus?.() } catch { } }
       }, [])
 
       React.useEffect(() => {
@@ -791,8 +698,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // ---- 已安装状态卡片 ----------------------------------------------------
-    // 对齐官方 card/panel + Tag 风格，把原来两行裸文本组织成有层次的状态摘要。
     function CheckIcon() {
       return h('span', {
         'aria-hidden': true,
@@ -831,14 +736,13 @@ window.__ModuleLoader__.load({
       const [info, setInfo] = React.useState(null)
       const [mirror, setMirror] = React.useState('')
       const [confirmUninstall, setConfirmUninstall] = React.useState(false)
-      const [busy, setBusy] = React.useState('') // '' or the key of the active button
-      const [toast, setToast] = React.useState(null) // { kind: success|error|info, text }
+      const [busy, setBusy] = React.useState('')
+      const [toast, setToast] = React.useState(null)
       const toastTimer = React.useRef(null)
 
       function notify(kind, text) {
         setToast({ kind, text })
         if (toastTimer.current) clearTimeout(toastTimer.current)
-        // Keep success/error messages long enough to read; info is brief.
         toastTimer.current = setTimeout(() => setToast(null), kind === 'error' ? 6000 : 3500)
       }
       React.useEffect(() => () => { if (toastTimer.current) clearTimeout(toastTimer.current) }, [])
@@ -849,15 +753,11 @@ window.__ModuleLoader__.load({
           if (!data.ok) throw new Error(data.error || t('error.statusFailed'))
           setInfo(data)
           publishStatus(data, false)
-          // Only sync the mirror field for user-triggered/initial refreshes.
-          // Silent polling during install must not clobber an address the user
-          // is currently typing into the input.
           if (!silent) setMirror(data.settings?.mirror || '')
           if (!silent) notify('info', t('card.refreshDone'))
           return data
         }).catch((err) => {
           if (!silent) notify('error', t('card.refreshFailed', { error: err?.message ?? err }))
-          // Silent polling must not produce unhandled rejections.
           return null
         })
       }
@@ -874,7 +774,6 @@ window.__ModuleLoader__.load({
         return () => { alive = false }
       }, [])
 
-      // Poll while installing — silent so it doesn't spam toasts.
       React.useEffect(() => {
         if (!info?.install?.installing) return
         const timer = setInterval(() => { void refresh({ silent: true }) }, 1200)
@@ -923,8 +822,6 @@ window.__ModuleLoader__.load({
           const stopping = info?.engineState === 'ready'
           const action = stopping ? 'stop' : 'start'
           notify('info', stopping ? t('card.stopping') : t('card.startingEngine'))
-          // Publish the transient state immediately so the sidebar dot reflects
-          // the operation even when start/stop completes within milliseconds.
           publishTransient(stopping ? 'stopped' : 'starting')
           try {
             const data = await apiPost(`/${action}`, {})
@@ -958,9 +855,7 @@ window.__ModuleLoader__.load({
         })
       }
 
-      // Buttons dim while another action is running and show their own spinner.
       const btnContent = (key, text) => busy === key ? h('span', {}, h(Spinner, { small: true }), text) : text
-      // Keep other actions visually dimmed while one is in flight (official disabled state).
       const dim = (key) => (busy && busy !== key ? { opacity: 0.4 } : undefined)
 
       const installed = Boolean(info?.installed)
@@ -973,13 +868,11 @@ window.__ModuleLoader__.load({
         h(Styles),
         h('div', { className: 'dsh-magpie-section__title' }, t('card.title')),
 
-        // 已安装：有层次的状态卡片；未安装：简短说明
         installed
           ? h(InstalledStatus, { info })
           : h('div', { className: 'dsh-magpie-section__desc' },
               t('card.notInstalled')),
 
-        // duplicate detection — only other Magpie plugins inside DSH.
         info?.detection?.hasDuplicate
           ? h('div', { className: 'dsh-magpie-notice', 'data-tone': 'warning' },
               h('div', {}, t('card.duplicateTitle')),
@@ -991,7 +884,6 @@ window.__ModuleLoader__.load({
             )
           : null,
 
-        // install error / last result
         info?.install?.error
           ? h('div', { className: 'dsh-magpie-notice', 'data-tone': 'error' }, t('card.lastInstallFailed', { error: info.install.error }))
           : null,
@@ -999,7 +891,6 @@ window.__ModuleLoader__.load({
           ? h(DownloadProgress, { progress })
           : null,
 
-        // mirror config
         h('div', { className: 'dsh-magpie-field' },
           h('div', { className: 'dsh-magpie-row' },
             h('span', { className: 'dsh-magpie-field__label' }, t('card.mirrorLabel')),
@@ -1025,7 +916,6 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-magpie-field__hint' }, t('card.mirrorHint')),
         ),
 
-        // actions
         h('div', { className: 'dsh-magpie-row' },
           h('button', {
             className: btnClass('primary', 'md'),
@@ -1047,7 +937,6 @@ window.__ModuleLoader__.load({
           )),
         ),
 
-        // unified feedback toast for every action
         toast
           ? h('div', {
               role: 'status',
@@ -1066,20 +955,11 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      // `theme` is a hard dependency: the appearance bridge seeds the embedded
-      // GUI from the current palette during apply(), so the theme service must
-      // be registered before this plugin starts.
       inject: ['slots', 'locale', 'theme'],
       apply(ctx) {
-        // Register this plugin's dictionaries, then bind a translator. The
-        // service re-reads the active locale on every projection, so the panel
-        // follows a language switch without re-registering.
         ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'dsh-magpie: dictionaries')
         t = ctx.locale.bind(LOCALE_NS)
 
-        // Seed the appearance bridge from the host's current snapshot, then
-        // keep it in sync with the official theme/locale change events. Both
-        // listeners are effects owned by this plugin's context.
         publishAppearance(ctx, { theme: readTheme(ctx), locale: readLocale(ctx) })
         ctx.effect(() => ctx.on('theme/change', (snapshot) => {
           publishAppearance(ctx, { theme: snapshot?.active?.colorScheme ?? null })
@@ -1087,13 +967,8 @@ window.__ModuleLoader__.load({
         ctx.effect(() => ctx.on('locale/change', (snapshot) => {
           publishAppearance(ctx, { locale: typeof snapshot?.active === 'string' ? snapshot.active : null })
         }), 'dsh-magpie: locale bridge')
-        // A freshly loaded GUI document asks for the current snapshot. The
-        // message is scoped to our own channel and only accepted from the
-        // iframe this plugin created (same-origin check).
         ctx.effect(() => {
           const onMessage = (event) => {
-            // Accept the handshake only from an iframe this plugin currently
-            // tracks, so another same-origin frame cannot drive the bridge.
             if (!frameWindows.has(event.source)) return
             const data = event.data
             if (!data || data.channel !== `${BRIDGE_CHANNEL}:ready`) return
@@ -1103,13 +978,6 @@ window.__ModuleLoader__.load({
           return () => window.removeEventListener('message', onMessage)
         }, 'dsh-magpie: iframe appearance handshake')
 
-        // DSH exposes an official navigation service from the Plugins panel.
-        // It is provided only while that panel is mounted AND the current peer
-        // may call `pluginManager/listBundles`, so declaring it in `inject`
-        // would keep this plugin pending on a page without access. Read it
-        // optionally at call time instead; when it is absent `openInstallPage`
-        // shows an explicit localized instruction instead of guessing at the
-        // Plugin Manager's DOM.
         const readNavigation = () => {
           try {
             return ctx.get('pluginNavigation') ?? null
@@ -1123,21 +991,18 @@ window.__ModuleLoader__.load({
           navigation.openBundle(name)
           return true
         }
-        // Left sidebar entry.
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register(
             { name: 'sidebar.panellist', id: PANEL_ID, order: 8, label: () => t('panel.title') },
             StatusAwareIcon,
           ),
         )
-        // Main panel showing the official Magpie GUI.
         ctx.slots.inject('main', () =>
           ctx.slots.register(
             { name: 'main', key: PANEL_ID },
             WorkbenchPanel,
           ),
         )
-        // Installation / settings card on this bundle's own Plugins page.
         ctx.slots.inject('plugins.bundle.config', () =>
           ctx.slots.register(
             { name: 'plugins.bundle.config', key: 'dsh-magpie' },
