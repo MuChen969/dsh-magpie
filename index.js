@@ -465,28 +465,22 @@ export function apply(ctx) {
       }
       const current = descriptor.value && typeof descriptor.value === 'object' ? descriptor.value : {}
       const existing = Array.isArray(current.models) ? current.models : []
-      const existingById = new Map()
+      const byId = new Map()
       for (const model of existing) {
         if (model && typeof model.id === 'string' && model.id !== PLACEHOLDER_MODEL_ID) {
-          existingById.set(model.id, model)
+          byId.set(model.id, model)
         }
       }
-      const byId = new Map()
       let added = 0
       let updated = 0
       for (const model of mapped) {
-        if (existingById.has(model.id)) {
+        if (byId.has(model.id)) {
           updated++
-          byId.set(model.id, { ...existingById.get(model.id), ...model })
+          byId.set(model.id, { ...byId.get(model.id), ...model })
         } else {
           added++
           byId.set(model.id, model)
         }
-      }
-      const mappedIds = new Set(mapped.map((model) => model.id))
-      let removed = 0
-      for (const id of existingById.keys()) {
-        if (!mappedIds.has(id)) removed++
       }
       const models = [...byId.values()]
 
@@ -515,14 +509,13 @@ export function apply(ctx) {
           ctx.logger?.warn?.(`[dsh-magpie] could not ensure gateway credential: ${String(error?.message ?? error)}`)
         }
       }
-      ctx.logger?.info?.(`[dsh-magpie] loaded ${mapped.length} models from ${url} (added ${added}, updated ${updated}, removed ${removed})`)
+      ctx.logger?.info?.(`[dsh-magpie] loaded ${mapped.length} models from ${url} (added ${added}, updated ${updated})`)
       return {
         ok: true,
         source: base,
         fetched: mapped.length,
         added,
         updated,
-        removed,
         total: models.length,
       }
     })().finally(() => { syncInFlight = null })
@@ -534,8 +527,10 @@ export function apply(ctx) {
     if (!token) throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
     try {
       const result = await syncModelsFromEngine()
-      autoSyncedToken = token
-      lastEmptySyncAt = 0
+      if (currentSyncToken() === token) {
+        autoSyncedToken = token
+        lastEmptySyncAt = 0
+      }
       return result
     } catch (error) {
       if (autoSyncedToken === token) autoSyncedToken = null
