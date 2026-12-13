@@ -142,13 +142,19 @@ function sha256File(file) {
   })
 }
 
-async function downloadToFile(url, dest, mirror, { timeout = 180000, onProgress } = {}) {
+async function downloadToFile(url, dest, mirror, { connectTimeout = 30000, idleTimeout = 60000, onProgress } = {}) {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
+  const target = applyMirror(url, mirror)
+  const hostCheck = await assertMirrorHostPublic(target)
+  if (!hostCheck.ok) throw engineError(hostCheck.reason)
+  let idleTimer = null
+  let received = 0
+  const armIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer)
+    idleTimer = setTimeout(() => controller.abort(), idleTimeout)
+  }
+  const connectTimer = setTimeout(() => controller.abort(), connectTimeout)
   try {
-    const target = applyMirror(url, mirror)
-    const hostCheck = await assertMirrorHostPublic(target)
-    if (!hostCheck.ok) throw engineError(hostCheck.reason)
     let res = await fetch(target, { signal: controller.signal, redirect: 'manual' })
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location')
@@ -161,28 +167,41 @@ async function downloadToFile(url, dest, mirror, { timeout = 180000, onProgress 
       res = await fetch(next, { signal: controller.signal, redirect: 'error' })
     }
     if (!res.ok) throw engineError(`download failed: HTTP ${res.status} for ${url}`)
+    clearTimeout(connectTimer)
     const total = Number(res.headers.get('content-length') || 0)
     const chunks = []
-    let received = 0
+    armIdle()
     if (res.body && typeof res.body.getReader === 'function') {
       const reader = res.body.getReader()
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+        clearTimeout(idleTimer)
         chunks.push(Buffer.from(value))
         received += value.byteLength
+        armIdle()
         if (onProgress) onProgress({ received, total })
       }
     } else {
       const buffer = Buffer.from(await res.arrayBuffer())
+      clearTimeout(idleTimer)
       chunks.push(buffer)
       received = buffer.length
       if (onProgress) onProgress({ received, total: received })
     }
     await fsp.writeFile(dest, Buffer.concat(chunks), { flag: 'wx' })
     return received
+  } catch (error) {
+    if (controller.signal.aborted && !idleTimer) {
+      throw engineError(`download connection timed out after ${connectTimeout}ms`)
+    }
+    if (controller.signal.aborted) {
+      throw engineError(`download stalled (no data for ${idleTimeout}ms) after ${received} bytes`)
+    }
+    throw error
   } finally {
-    clearTimeout(timer)
+    clearTimeout(connectTimer)
+    if (idleTimer) clearTimeout(idleTimer)
   }
 }
 
