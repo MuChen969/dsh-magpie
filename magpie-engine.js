@@ -633,6 +633,10 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
         if (child === owned && state === 'ready') {
           state = 'error'
           error = 'Magpie engine exited'
+          gatewayURL = ''
+          webURL = ''
+          webBase = ''
+          webKey = ''
         }
       })
 
@@ -662,16 +666,34 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
           })
           const body = await res.json()
           if (res.ok && body && typeof body === 'object' && !Array.isArray(body)) {
-            state = 'ready'
-            error = null
-            logger?.info?.('[magpie-engine] official Web UI ready')
-            return status()
+            let gatewayReady = false
+            try {
+              const gw = await loopbackFetch(`${gatewayURL}/v1/models`, {
+                headers: { accept: 'application/json' },
+                redirect: 'error',
+                signal: AbortSignal.timeout(1500),
+              })
+              if (gw.ok) {
+                const gwBody = await gw.json()
+                gatewayReady = Boolean(gwBody && Array.isArray(gwBody.data))
+              }
+            } catch { }
+            if (gatewayReady) {
+              state = 'ready'
+              error = null
+              logger?.info?.('[magpie-engine] official Web UI and gateway ready')
+              return status()
+            }
           }
         } catch { }
         await new Promise((resolve) => setTimeout(resolve, 150))
       }
 
       lastError = attemptError || engineError('Magpie engine did not become ready in time')
+      gatewayURL = ''
+      webURL = ''
+      webBase = ''
+      webKey = ''
       if (spawnError) throw lastError
       try {
         await stopChild()
