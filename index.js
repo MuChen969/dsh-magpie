@@ -546,7 +546,7 @@ export function apply(ctx) {
     if (lastEmptySyncAt && Date.now() - lastEmptySyncAt < EMPTY_SYNC_COOLDOWN_MS) return
     try {
       const result = await performSync()
-      ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.fetched} models after engine start (${currentSyncToken()})`)
+      ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.fetched} models after engine start (${token})`)
     } catch (error) {
       diag(`auto-sync failed: ${String(error?.message ?? error)}`)
       ctx.logger?.warn?.(`[dsh-magpie] auto model sync after engine start failed: ${String(error?.message ?? error)}`)
