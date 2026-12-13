@@ -411,6 +411,8 @@ export function apply(ctx) {
   let syncInFlight = null
   let autoSyncedToken = null
   let engineGeneration = 0
+  const emptySyncUntilByToken = new Map()
+  const EMPTY_SYNC_COOLDOWN_MS = 60000
   const pendingSyncs = new Set()
 
   function bumpEngineGeneration() {
@@ -474,13 +476,13 @@ export function apply(ctx) {
     return { models: [...byId.values()], added, updated, removed }
   }
 
-  function buildProviderPatch(current, base, models) {
+  function buildProviderPatch(current, base, models, hasGatewayModels) {
     const patch = { ...current }
     if (!patch.displayName) patch.displayName = 'Magpie'
     if (!patch.api) patch.api = 'openai-completions'
     if (!patch.apiKeyEnv) patch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
     patch.baseURL = `${base.replace(/\/+$/, '')}/v1`
-    patch.models = models
+    if (hasGatewayModels) patch.models = models
     return patch
   }
 
@@ -533,7 +535,7 @@ export function apply(ctx) {
         throw new Error('DSH 未加载 Magpie provider row，无法写入模型路由。请在设置中确认 llm-pi-ai 插件已启用后重启 DSH。')
       }
       const current = descriptor.value && typeof descriptor.value === 'object' ? descriptor.value : {}
-      const merged = buildProviderPatch(current, patch.baseURL, patch.models)
+      const merged = buildProviderPatch(current, patch.baseURL, patch.models, patch.hasGatewayModels)
       try {
         await ctx.settings.update(MAGPIE_PROVIDER_ROW, merged, descriptor.revision)
         return { ok: true, merged }
@@ -554,15 +556,18 @@ export function apply(ctx) {
     }
     const base = live.gatewayUrl
     const gateway = await fetchGatewayModels(base, token)
+    const hasGatewayModels = gateway.mapped.length > 0
     const descriptor = providerDescriptor()
     const current = descriptor?.value && typeof descriptor.value === 'object' ? descriptor.value : {}
     const { models, added, updated, removed } = mergeModels(current.models, gateway.mapped)
-    if (gateway.mapped.length === 0 && removed > 0) {
-      ctx.logger?.warn?.(`[dsh-magpie] gateway reports no models; removed ${removed} stale routes`)
+    if (!hasGatewayModels) {
+      emptySyncUntilByToken.set(token, Date.now() + EMPTY_SYNC_COOLDOWN_MS)
+      ctx.logger?.warn?.(`[dsh-magpie] gateway reports no models; keeping the existing model list to avoid a fatal empty route`)
     }
     const patch = {
       baseURL: base,
       models,
+      hasGatewayModels,
       apiKeyEnv: current.apiKeyEnv || MAGPIE_GATEWAY_CREDENTIAL,
     }
     const wrote = await writeProviderPatch(patch, token)
@@ -593,6 +598,7 @@ export function apply(ctx) {
       total: models.length,
       credentialOk,
       credentialError,
+      gatewayModels: hasGatewayModels,
       ...(credentialOk ? {} : { error: `模型已同步，但凭据未就绪：${credentialError}` }),
     }
   }
@@ -621,6 +627,7 @@ export function apply(ctx) {
       const result = await promise
       if (currentSyncToken() === token) {
         autoSyncedToken = token
+        if (result.gatewayModels) emptySyncUntilByToken.delete(token)
       }
       return result
     } catch (error) {
@@ -636,6 +643,9 @@ export function apply(ctx) {
     const token = currentSyncToken()
     if (!token) return
     if (autoSyncedToken === token) return
+    const until = emptySyncUntilByToken.get(token) || 0
+    if (until > Date.now()) return
+    emptySyncUntilByToken.delete(token)
     try {
       const result = await performSync()
       if (!result.ok) {
