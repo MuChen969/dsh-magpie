@@ -15,6 +15,7 @@ const LEGACY_MIGRATION_MARKER = join(DSH_HOME, '.dsh-magpie-legacy-migrated')
 
 const BUNDLE_PACKAGE = 'dsh-magpie'
 const MAGPIE_PROVIDER_ROW = 'llm-pi-ai-magpie'
+const PLACEHOLDER_MODEL_ID = 'magpie-loading'
 
 const DEFAULT_SETTINGS = {
   mirror: DEFAULT_MIRROR,
@@ -449,7 +450,7 @@ export function apply(ctx) {
       const existing = Array.isArray(current.models) ? current.models : []
       const byId = new Map()
       for (const model of existing) {
-        if (model && typeof model.id === 'string') byId.set(model.id, model)
+        if (model && typeof model.id === 'string' && model.id !== PLACEHOLDER_MODEL_ID) byId.set(model.id, model)
       }
       let added = 0
       let updated = 0
@@ -508,19 +509,24 @@ export function apply(ctx) {
     engineGeneration++
     autoSyncedToken = null
   }
-  function autoSyncAfterStart() {
+  async function syncIfEngineChanged() {
+    if (disposed) return
     const s = engine.status()
     if (s.state !== 'ready' || !s.gatewayUrl) return
     const token = `${engineGeneration}:${s.gatewayUrl}`
     if (autoSyncedToken === token) return
     autoSyncedToken = token
-    void syncModelsFromEngine().then((result) => {
+    try {
+      const result = await syncModelsFromEngine()
       ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.fetched} models after engine start (${s.gatewayUrl})`)
-    }).catch((error) => {
+    } catch (error) {
       if (autoSyncedToken === token) autoSyncedToken = null
       diag(`auto-sync failed: ${String(error?.message ?? error)}`)
       ctx.logger?.warn?.(`[dsh-magpie] auto model sync after engine start failed: ${String(error?.message ?? error)}`)
-    })
+    }
+  }
+  function autoSyncAfterStart() {
+    void syncIfEngineChanged()
   }
 
   registerRoute({
@@ -547,6 +553,7 @@ export function apply(ctx) {
       const s = engine.status()
       const managed = managedBinaryInfo(DATA_DIR)
       const detection = await detectExistingMagpieCached({ dataDir: DATA_DIR })
+      await syncIfEngineChanged()
       sendJson(res, 200, {
         ok: true,
         installed: managed.exists,
@@ -660,6 +667,7 @@ export function apply(ctx) {
       if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
       if (!admit(req, res)) return
       const s = engine.status()
+      await syncIfEngineChanged()
       sendJson(res, 200, {
         ok: true,
         state: s.state,
@@ -779,7 +787,9 @@ export function apply(ctx) {
       bumpEpoch()
       if (s.state !== 'ready') {
         ctx.logger?.warn?.(`[dsh-magpie] automatic engine start ended in state=${s.state}: ${s.error ?? ''}`)
+        return
       }
+      ctx.logger?.info?.(`[dsh-magpie] engine started at ${s.gatewayUrl}; model sync pending on the next request`)
     } catch (error) {
       if (!disposed) ctx.logger?.warn?.(`[dsh-magpie] automatic engine start failed: ${String(error?.message ?? error)}`)
     }
