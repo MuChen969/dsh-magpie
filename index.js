@@ -14,6 +14,7 @@ const SETTINGS_FILE = join(DSH_HOME, 'dsh-magpie-settings.json')
 const LEGACY_MIGRATION_MARKER = join(DSH_HOME, '.dsh-magpie-legacy-migrated')
 
 const BUNDLE_PACKAGE = 'dsh-magpie'
+const MAGPIE_PROVIDER_ROW = 'llm-pi-ai-magpie'
 
 const DEFAULT_SETTINGS = {
   mirror: DEFAULT_MIRROR,
@@ -21,19 +22,9 @@ const DEFAULT_SETTINGS = {
 
 function sanitizeSettings(input) {
   const source = input && typeof input === 'object' ? input : {}
-  const next = {
+  return {
     mirror: normalizeMirror(source.mirror ?? DEFAULT_MIRROR),
   }
-  const previous = source.previousMagpieProvider
-  if (previous && typeof previous === 'object' && !Array.isArray(previous)) {
-    next.previousMagpieProvider = previous
-  } else if (previous === null) {
-    next.previousMagpieProvider = null
-  }
-  if (typeof source.pluginOwnedBaseURL === 'string' && source.pluginOwnedBaseURL) {
-    next.pluginOwnedBaseURL = source.pluginOwnedBaseURL
-  }
-  return next
 }
 
 async function migrateLegacyData(logger) {
@@ -221,8 +212,6 @@ export function apply(ctx) {
       try { await engine.stop() } catch { }
       try { await engine.close() } catch { }
 
-      await restoreMagpieProvider()
-
       for (let attempt = 0; attempt < 10; attempt++) {
         try {
           await rm(DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
@@ -240,41 +229,11 @@ export function apply(ctx) {
         ctx.logger?.warn?.(`[dsh-magpie] uninstall: data removal incomplete: ${String(lastRmError?.message ?? lastRmError)}`)
         return { ok: false, error: String(lastRmError?.message ?? lastRmError) }
       }
-      ctx.logger?.info?.('[dsh-magpie] uninstalled: engine, data, mirror settings and magpie route removed')
+      ctx.logger?.info?.('[dsh-magpie] uninstalled: engine, data and mirror settings removed')
       return { ok: true }
     } catch (error) {
       ctx.logger?.warn?.(`[dsh-magpie] uninstall cleanup failed: ${String(error?.message ?? error)}`)
       return { ok: false, error: String(error?.message ?? error) }
-    }
-  }
-
-  async function restoreMagpieProvider() {
-    try {
-      const descriptor = (ctx.settings?.describe?.() ?? []).find((row) => row && row.ns === 'llm-pi-ai')
-      if (!descriptor) return
-      const current = descriptor.value?.providers?.magpie
-      if (!current || typeof current !== 'object') return
-      const baseURL = typeof current.baseURL === 'string' ? current.baseURL : ''
-      const previous = settings.previousMagpieProvider
-      const owned = typeof settings.pluginOwnedBaseURL === 'string' ? settings.pluginOwnedBaseURL : ''
-      const pluginOwned = Boolean(owned) && baseURL === owned
-      if (!pluginOwned && !previous) {
-        ctx.logger?.info?.('[dsh-magpie] uninstall: magpie route was not created by this plugin; leaving it in place')
-        return
-      }
-      if (!pluginOwned) {
-        ctx.logger?.info?.('[dsh-magpie] uninstall: magpie route was changed after this plugin wrote it; leaving it in place')
-        return
-      }
-      if (previous && typeof previous === 'object') {
-        await ctx.settings.update('llm-pi-ai', { providers: { magpie: previous } }, descriptor.revision)
-        ctx.logger?.info?.('[dsh-magpie] uninstall: restored the previous magpie route')
-        return
-      }
-      await ctx.settings.mutate('llm-pi-ai', [{ op: 'unset', path: ['providers', 'magpie'] }], descriptor.revision)
-      ctx.logger?.info?.('[dsh-magpie] uninstall: removed the magpie route this plugin created')
-    } catch (error) {
-      ctx.logger?.warn?.(`[dsh-magpie] uninstall: magpie route cleanup failed: ${String(error?.message ?? error)}`)
     }
   }
 
@@ -454,13 +413,12 @@ export function apply(ctx) {
     if (syncInFlight) return syncInFlight
     syncInFlight = (async () => {
       const descriptor = (ctx.settings?.describe?.() ?? [])
-        .find((row) => row && row.ns === 'llm-pi-ai')
+        .find((row) => row && row.ns === MAGPIE_PROVIDER_ROW)
 
       const live = engine.status()
       if (live.state !== 'ready' || !live.gatewayUrl) {
         throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
       }
-      const currentProvider = descriptor?.value?.providers?.magpie
       const base = live.gatewayUrl
       const url = modelsUrlFromBase(base)
       let response = null
@@ -485,10 +443,10 @@ export function apply(ctx) {
       if (mapped.length === 0) throw new Error('Magpie 网关未返回任何可用模型')
 
       if (!descriptor) {
-        throw new Error('DSH 未加载 llm-pi-ai 插件，无法写入 magpie 模型路由。请在设置中确认该插件已启用后重启 DSH。')
+        throw new Error('DSH 未加载 Magpie provider row，无法写入模型路由。请在设置中确认 llm-pi-ai 插件已启用后重启 DSH。')
       }
-      const hasProvider = currentProvider && typeof currentProvider === 'object'
-      const existing = hasProvider && Array.isArray(currentProvider.models) ? currentProvider.models : []
+      const current = descriptor.value && typeof descriptor.value === 'object' ? descriptor.value : {}
+      const existing = Array.isArray(current.models) ? current.models : []
       const byId = new Map()
       for (const model of existing) {
         if (model && typeof model.id === 'string') byId.set(model.id, model)
@@ -506,44 +464,25 @@ export function apply(ctx) {
       }
       const models = [...byId.values()]
 
-      const providerPatch = { ...(hasProvider ? currentProvider : {}), models }
-      if (!providerPatch.api) providerPatch.api = 'openai-completions'
-      if (!providerPatch.apiKeyEnv) providerPatch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
-      providerPatch.baseURL = `${base.replace(/\/+$/, '')}/v1`
-
-      const nextSettings = {}
-      const looksLikeOwnWrite = (route) => {
-        if (!route || typeof route !== 'object') return false
-        const key = route.apiKeyEnv
-        const url = typeof route.baseURL === 'string' ? route.baseURL : ''
-        return key === MAGPIE_GATEWAY_CREDENTIAL
-          || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/v1$/i.test(url)
+      const providerPatch = {
+        ...current,
+        displayName: 'Magpie',
+        api: 'openai-completions',
+        apiKeyEnv: MAGPIE_GATEWAY_CREDENTIAL,
+        baseURL: `${base.replace(/\/+$/, '')}/v1`,
+        models,
       }
-      if (hasProvider && !settings.previousMagpieProvider && !looksLikeOwnWrite(currentProvider)) {
-        nextSettings.previousMagpieProvider = currentProvider
+      try {
+        await ctx.settings.update(MAGPIE_PROVIDER_ROW, providerPatch, descriptor.revision)
+      } catch (error) {
+        diag(`sync update failed: ${String(error?.message ?? error)}`)
+        throw error
       }
-      if (settings.previousMagpieProvider && looksLikeOwnWrite(settings.previousMagpieProvider)) {
-        nextSettings.previousMagpieProvider = null
-      }
-      if (settings.pluginOwnedBaseURL !== providerPatch.baseURL) nextSettings.pluginOwnedBaseURL = providerPatch.baseURL
-      if (Object.keys(nextSettings).length) {
-        try {
-          await saveSettings(nextSettings)
-        } catch (error) {
-          ctx.logger?.warn?.(`[dsh-magpie] could not record magpie route ownership: ${String(error?.message ?? error)}`)
-        }
-      }
-
-      await ctx.settings.update(
-        'llm-pi-ai',
-        { providers: { magpie: providerPatch } },
-        descriptor?.revision,
-      )
 
       if (providerPatch.apiKeyEnv) {
         try {
-          const existing = await ctx.credentials?.resolve?.(providerPatch.apiKeyEnv)
-          if (!existing) {
+          const existingCredential = await ctx.credentials?.resolve?.(providerPatch.apiKeyEnv)
+          if (!existingCredential) {
             await ctx.credentials?.set?.(providerPatch.apiKeyEnv, 'magpie')
           }
         } catch (error) {
@@ -579,6 +518,7 @@ export function apply(ctx) {
       ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.fetched} models after engine start (${s.gatewayUrl})`)
     }).catch((error) => {
       if (autoSyncedToken === token) autoSyncedToken = null
+      diag(`auto-sync failed: ${String(error?.message ?? error)}`)
       ctx.logger?.warn?.(`[dsh-magpie] auto model sync after engine start failed: ${String(error?.message ?? error)}`)
     })
   }
@@ -837,8 +777,9 @@ export function apply(ctx) {
       const s = await engine.start()
       if (disposed) return
       bumpEpoch()
-      if (s.state === 'ready') autoSyncAfterStart()
-      else ctx.logger?.warn?.(`[dsh-magpie] automatic engine start ended in state=${s.state}: ${s.error ?? ''}`)
+      if (s.state !== 'ready') {
+        ctx.logger?.warn?.(`[dsh-magpie] automatic engine start ended in state=${s.state}: ${s.error ?? ''}`)
+      }
     } catch (error) {
       if (!disposed) ctx.logger?.warn?.(`[dsh-magpie] automatic engine start failed: ${String(error?.message ?? error)}`)
     }
