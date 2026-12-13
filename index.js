@@ -9,6 +9,8 @@ import {
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const DATA_DIR = join(DSH_HOME, 'dsh-magpie-engine')
 const LEGACY_DATA_DIR = join(DSH_HOME, 'magpie-shell-engine')
+const MAGPIE_SETTINGS_FILE = join(DATA_DIR, 'magpie', 'config', 'magpie', 'settings.json')
+const MAGPIE_AGENT_ID = 'dsh'
 const MAGPIE_GATEWAY_CREDENTIAL = 'MAGPIE_GATEWAY_KEY'
 const SETTINGS_FILE = join(DSH_HOME, 'dsh-magpie-settings.json')
 const LEGACY_MIGRATION_MARKER = join(DSH_HOME, '.dsh-magpie-legacy-migrated')
@@ -101,6 +103,19 @@ function modelsUrlFromBase(base) {
   let value = typeof base === 'string' ? base.trim().replace(/\/+$/, '') : ''
   if (!value) value = 'http://127.0.0.1:3425/v1'
   return /\/v1$/i.test(value) ? `${value}/models` : `${value}/v1/models`
+}
+
+async function readMagpiePicked() {
+  try {
+    const { readFile } = await import('node:fs/promises')
+    const parsed = JSON.parse(await readFile(MAGPIE_SETTINGS_FILE, 'utf8'))
+    const list = parsed?.pickedModels?.[MAGPIE_AGENT_ID]
+    if (!Array.isArray(list) || list.length === 0) return null
+    const ids = list.filter((v) => typeof v === 'string' && v)
+    return ids.length ? new Set(ids) : null
+  } catch {
+    return null
+  }
 }
 
 export function apply(ctx) {
@@ -509,7 +524,9 @@ export function apply(ctx) {
             if (!payload || typeof payload !== 'object') throw new Error('响应不是 JSON 对象')
             const data = Array.isArray(payload.data) ? payload.data : []
             const fetched = data.length
-            const mapped = data.map(toDshModel).filter(Boolean)
+            const picked = await readMagpiePicked()
+            const served = picked && picked.size ? data.filter((m) => picked.has(m?.id)) : data
+            const mapped = served.map(toDshModel).filter(Boolean)
             return { url, fetched, mapped }
           } catch (error) {
             lastError = new Error(`模型列表解析失败 (${url})：${String(error?.message ?? error)}`)

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, createReadStream, readdirSync } from 'node:fs'
 import { promises as fsp } from 'node:fs'
@@ -509,6 +509,65 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     try { process.kill(pid, 0); return true } catch { return false }
   }
 
+  let exitHookInstalled = false
+  function installExitHook() {
+    if (exitHookInstalled) return
+    exitHookInstalled = true
+    process.once('exit', () => {
+      const pid = child?.pid
+      if (!pid || !pidAlive(pid)) return
+      try {
+        if (process.platform === 'win32') {
+          execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+        } else {
+          try { process.kill(pid, 'SIGKILL') } catch { }
+        }
+      } catch { }
+    })
+  }
+
+  async function reapOrphanEngines() {
+    if (process.platform !== 'win32') return 0
+    try {
+      const { execFile } = await import('node:child_process')
+      const run = (cmd, args) => new Promise((resolve) => {
+        execFile(cmd, args, { windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
+          resolve(err ? '' : String(stdout || ''))
+        })
+      })
+      const ps = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId),$($_.ParentProcessId),$($_.Name)" }'
+      const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps])
+      if (!out) return 0
+      const rows = []
+      for (const line of out.split(/\r?\n/)) {
+        const parts = line.trim().split(',')
+        if (parts.length !== 3) continue
+        const pid = Number(parts[0])
+        const ppid = Number(parts[1])
+        const name = parts[2]
+        if (pid && name) rows.push({ pid, ppid, name })
+      }
+      const ownedByHost = (pid) => {
+        const row = rows.find((r) => r.pid === pid)
+        if (!row) return false
+        return /DeepSeek Harness|dsh/i.test(row.name)
+      }
+      let killed = 0
+      for (const row of rows) {
+        if (row.pid === process.pid) continue
+        if (!/magpie-windows-amd64/i.test(row.name)) continue
+        if (ownedByHost(row.ppid)) continue
+        try {
+          execFileSync('taskkill', ['/PID', String(row.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+          killed++
+        } catch { }
+      }
+      return killed
+    } catch {
+      return 0
+    }
+  }
+
   async function stopChild() {
     const target = child
     if (!target) return
@@ -578,6 +637,7 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
 
   async function boot() {
     assertOpen()
+    await reapOrphanEngines()
     const info = managedBinaryInfo(dataDir)
     if (!info.exists) {
       throw engineError('Magpie binary is not installed. Use the install button on the plugin page first.')
@@ -640,6 +700,7 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
         cwd: home, env: attemptEnv, stdio: ['ignore', 'ignore', 'pipe'], shell: false, windowsHide: true,
       })
       const owned = child
+      installExitHook()
       let stderrTail = ''
       child.stderr?.setEncoding?.('utf8')
       child.stderr?.on?.('data', (chunk) => {
