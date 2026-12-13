@@ -64,7 +64,7 @@ async function migrateLegacyData(logger) {
   }
 }
 
-export const inject = ['webServer', 'settings', 'credentials', 'pluginManager']
+export const inject = ['webServer', 'settings', 'credentials', 'pluginManager', 'configEditor']
 
 const DSH_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
@@ -439,6 +439,45 @@ export function apply(ctx) {
       .find((row) => row && row.ns === MAGPIE_PROVIDER_ROW)
   }
 
+  function providerEntry() {
+    const config = ctx.configEditor?.configuration?.() ?? []
+    const found = config.find((row) => row && row.entry?.options?.id === MAGPIE_PROVIDER_ROW)
+    return found?.entry
+  }
+
+  async function ensureProviderRow(config, token) {
+    if (disposed || currentSyncToken() !== token) throw new Error('引擎已变更或插件正在卸载，放弃写入')
+    const descriptor = providerDescriptor()
+    if (descriptor) {
+      await ctx.settings.update(MAGPIE_PROVIDER_ROW, config, descriptor.revision)
+      return { action: 'updated' }
+    }
+    const editor = ctx.configEditor
+    if (!editor) throw new Error('配置编辑器不可用，无法添加 Magpie 路由')
+    await editor.insert({
+      id: MAGPIE_PROVIDER_ROW,
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider',
+      config: { provider: 'magpie', ...config },
+    })
+    return { action: 'inserted' }
+  }
+
+  async function removeProviderRow(token) {
+    if (disposed) return false
+    const entry = providerEntry()
+    if (!entry) return false
+    const editor = ctx.configEditor
+    if (!editor) return false
+    try {
+      await editor.remove(entry)
+      diag('removed empty Magpie provider row')
+      return true
+    } catch (error) {
+      diag(`remove provider row failed: ${String(error?.message ?? error)}`)
+      return false
+    }
+  }
+
   function mergeModels(existing, mapped) {
     const existingById = new Map()
     for (const model of Array.isArray(existing) ? existing : []) {
@@ -476,13 +515,13 @@ export function apply(ctx) {
     return { models: [...byId.values()], added, updated, removed }
   }
 
-  function buildProviderPatch(current, base, models, hasGatewayModels) {
+  function buildProviderPatch(current, base, models) {
     const patch = { ...current }
     if (!patch.displayName) patch.displayName = 'Magpie'
     if (!patch.api) patch.api = 'openai-completions'
     if (!patch.apiKeyEnv) patch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
     patch.baseURL = `${base.replace(/\/+$/, '')}/v1`
-    if (hasGatewayModels) patch.models = models
+    patch.models = models
     return patch
   }
 
@@ -531,14 +570,11 @@ export function apply(ctx) {
         throw new Error('引擎已变更或插件正在卸载，放弃写入')
       }
       const descriptor = providerDescriptor()
-      if (!descriptor) {
-        throw new Error('DSH 未加载 Magpie provider row，无法写入模型路由。请在设置中确认 llm-pi-ai 插件已启用后重启 DSH。')
-      }
-      const current = descriptor.value && typeof descriptor.value === 'object' ? descriptor.value : {}
-      const merged = buildProviderPatch(current, patch.baseURL, patch.models, patch.hasGatewayModels)
+      const current = descriptor?.value && typeof descriptor.value === 'object' ? descriptor.value : {}
+      const merged = buildProviderPatch(current, patch.baseURL, patch.models)
       try {
-        await ctx.settings.update(MAGPIE_PROVIDER_ROW, merged, descriptor.revision)
-        return { ok: true, merged }
+        const result = await ensureProviderRow(merged, token)
+        return { ok: true, merged, action: result.action }
       } catch (error) {
         const message = String(error?.message ?? error)
         const conflict = /revision|conflict|stale/i.test(message)
@@ -556,18 +592,31 @@ export function apply(ctx) {
     }
     const base = live.gatewayUrl
     const gateway = await fetchGatewayModels(base, token)
-    const hasGatewayModels = gateway.mapped.length > 0
+    if (gateway.mapped.length === 0) {
+      const removedRow = await removeProviderRow(token)
+      emptySyncUntilByToken.set(token, Date.now() + EMPTY_SYNC_COOLDOWN_MS)
+      ctx.logger?.warn?.(`[dsh-magpie] gateway reports no models; ${removedRow ? 'removed' : 'no'} Magpie provider row`)
+      return {
+        ok: true,
+        source: base,
+        fetched: gateway.fetched,
+        usable: 0,
+        added: 0,
+        updated: 0,
+        removed: 0,
+        total: 0,
+        credentialOk: true,
+        credentialError: null,
+        gatewayModels: false,
+        rowRemoved: removedRow,
+      }
+    }
     const descriptor = providerDescriptor()
     const current = descriptor?.value && typeof descriptor.value === 'object' ? descriptor.value : {}
     const { models, added, updated, removed } = mergeModels(current.models, gateway.mapped)
-    if (!hasGatewayModels) {
-      emptySyncUntilByToken.set(token, Date.now() + EMPTY_SYNC_COOLDOWN_MS)
-      ctx.logger?.warn?.(`[dsh-magpie] gateway reports no models; keeping the existing model list to avoid a fatal empty route`)
-    }
     const patch = {
       baseURL: base,
       models,
-      hasGatewayModels,
       apiKeyEnv: current.apiKeyEnv || MAGPIE_GATEWAY_CREDENTIAL,
     }
     const wrote = await writeProviderPatch(patch, token)
@@ -598,7 +647,8 @@ export function apply(ctx) {
       total: models.length,
       credentialOk,
       credentialError,
-      gatewayModels: hasGatewayModels,
+      gatewayModels: true,
+      action: wrote.action,
       ...(credentialOk ? {} : { error: `模型已同步，但凭据未就绪：${credentialError}` }),
     }
   }
