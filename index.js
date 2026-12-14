@@ -9,13 +9,10 @@ import {
 const DSH_HOME = process.env.DSH_HOME || join(homedir(), '.dsh')
 const DATA_DIR = join(DSH_HOME, 'dsh-magpie-engine')
 const LEGACY_DATA_DIR = join(DSH_HOME, 'magpie-shell-engine')
-const MAGPIE_GATEWAY_CREDENTIAL = 'MAGPIE_GATEWAY_KEY'
 const SETTINGS_FILE = join(DSH_HOME, 'dsh-magpie-settings.json')
 const LEGACY_MIGRATION_MARKER = join(DSH_HOME, '.dsh-magpie-legacy-migrated')
 
 const BUNDLE_PACKAGE = 'dsh-magpie'
-const MAGPIE_PROVIDER_ROW = 'llm-pi-ai-magpie'
-const PLACEHOLDER_MODEL_ID = 'magpie-loading'
 
 const DEFAULT_SETTINGS = {
   mirror: DEFAULT_MIRROR,
@@ -64,44 +61,7 @@ async function migrateLegacyData(logger) {
   }
 }
 
-export const inject = ['webServer', 'settings', 'credentials', 'pluginManager', 'configEditor']
-
-const DSH_THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
-
-function toDshModel(m) {
-  if (!m || typeof m.id !== 'string' || !m.id) return null
-  const positive = (value) => {
-    const n = Number(value)
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
-  }
-  const label = [m.magpie_label, m.display_name, m.name].find((v) => typeof v === 'string' && v)
-  const model = {
-    id: m.id,
-    name: label || m.id,
-    contextWindow: positive(m.context_window ?? m.context_length ?? m.max_input_tokens) || 1000000,
-    maxTokens: positive(m.max_output_tokens) || 128000,
-  }
-  const input = Array.isArray(m.modalities?.input)
-    ? m.modalities.input.filter((v) => v === 'text' || v === 'image')
-    : []
-  if (input.length) model.input = input
-  const efforts = {}
-  if (Array.isArray(m.reasoning_levels)) {
-    for (const level of m.reasoning_levels) {
-      if (level === 'ultra') continue
-      const key = level === 'none' ? 'off' : level
-      if (typeof key === 'string' && DSH_THINKING_LEVELS.has(key)) efforts[key] = level
-    }
-  }
-  if (Object.keys(efforts).length) model.reasoningEfforts = efforts
-  return model
-}
-
-function modelsUrlFromBase(base) {
-  let value = typeof base === 'string' ? base.trim().replace(/\/+$/, '') : ''
-  if (!value) value = 'http://127.0.0.1:3425/v1'
-  return /\/v1$/i.test(value) ? `${value}/models` : `${value}/v1/models`
-}
+export const inject = ['webServer', 'settings', 'pluginManager']
 
 export function apply(ctx) {
   const migration = migrateLegacyData(ctx.logger).catch((error) => {
@@ -300,7 +260,6 @@ export function apply(ctx) {
   let operationEpoch = 0
   function bumpEpoch() {
     operationEpoch++
-    bumpEngineGeneration()
     return operationEpoch
   }
   function epochChanged(epoch) {
@@ -408,324 +367,6 @@ export function apply(ctx) {
   }
 
 
-  let syncInFlight = null
-  let autoSyncedToken = null
-  let engineGeneration = 0
-  const emptySyncUntilByToken = new Map()
-  const EMPTY_SYNC_COOLDOWN_MS = 60000
-  const pendingSyncs = new Set()
-
-  function bumpEngineGeneration() {
-    engineGeneration++
-    autoSyncedToken = null
-  }
-  function currentSyncToken() {
-    if (disposed) return null
-    const s = engine.status()
-    if (s.state !== 'ready' || !s.gatewayUrl) return null
-    return `${engineGeneration}:${s.gatewayUrl}`
-  }
-  function tokenGeneration(token) {
-    return token ? String(token).split(':')[0] : null
-  }
-  function trackSync(promise) {
-    pendingSyncs.add(promise)
-    promise.finally(() => pendingSyncs.delete(promise))
-    return promise
-  }
-
-  function providerDescriptor() {
-    return (ctx.settings?.describe?.() ?? [])
-      .find((row) => row && row.ns === MAGPIE_PROVIDER_ROW)
-  }
-
-  function providerEntry() {
-    const config = ctx.configEditor?.configuration?.() ?? []
-    const found = config.find((row) => row && row.entry?.options?.id === MAGPIE_PROVIDER_ROW)
-    return found?.entry
-  }
-
-  async function ensureProviderRow(config, token) {
-    if (disposed || currentSyncToken() !== token) throw new Error('引擎已变更或插件正在卸载，放弃写入')
-    const descriptor = providerDescriptor()
-    if (descriptor) {
-      await ctx.settings.update(MAGPIE_PROVIDER_ROW, config, descriptor.revision)
-      return { action: 'updated' }
-    }
-    const editor = ctx.configEditor
-    if (!editor) throw new Error('配置编辑器不可用，无法添加 Magpie 路由')
-    await editor.insert({
-      id: MAGPIE_PROVIDER_ROW,
-      name: '@deepseek-ai/dsh-llm-pi-ai/provider',
-      config: { provider: 'magpie', ...config },
-    })
-    return { action: 'inserted' }
-  }
-
-  async function removeProviderRow(token) {
-    if (disposed) return false
-    const entry = providerEntry()
-    if (!entry) return false
-    const editor = ctx.configEditor
-    if (!editor) return false
-    try {
-      await editor.remove(entry)
-      diag('removed empty Magpie provider row')
-      return true
-    } catch (error) {
-      diag(`remove provider row failed: ${String(error?.message ?? error)}`)
-      return false
-    }
-  }
-
-  function mergeModels(existing, mapped) {
-    const existingById = new Map()
-    for (const model of Array.isArray(existing) ? existing : []) {
-      if (model && typeof model.id === 'string' && model.id !== PLACEHOLDER_MODEL_ID) {
-        existingById.set(model.id, model)
-      }
-    }
-    const byId = new Map()
-    let added = 0
-    let updated = 0
-    const mappedIds = new Set()
-    for (const model of mapped) {
-      if (mappedIds.has(model.id)) continue
-      mappedIds.add(model.id)
-      const previous = existingById.get(model.id)
-      if (!previous) {
-        added++
-        byId.set(model.id, model)
-        continue
-      }
-      const merged = { ...previous }
-      let changed = false
-      for (const [key, value] of Object.entries(model)) {
-        if (value === undefined || value === null) continue
-        if (JSON.stringify(merged[key]) !== JSON.stringify(value)) changed = true
-        merged[key] = value
-      }
-      if (changed) updated++
-      byId.set(model.id, merged)
-    }
-    let removed = 0
-    for (const id of existingById.keys()) {
-      if (!mappedIds.has(id)) removed++
-    }
-    return { models: [...byId.values()], added, updated, removed }
-  }
-
-  function buildProviderPatch(current, base, models) {
-    const patch = { ...current }
-    if (!patch.displayName) patch.displayName = 'Magpie'
-    if (!patch.api) patch.api = 'openai-completions'
-    if (!patch.apiKeyEnv) patch.apiKeyEnv = MAGPIE_GATEWAY_CREDENTIAL
-    patch.baseURL = `${base.replace(/\/+$/, '')}/v1`
-    patch.models = models
-    return patch
-  }
-
-  async function fetchGatewayModels(base, token) {
-    const url = modelsUrlFromBase(base)
-    const deadline = Date.now() + 20000
-    let lastError = null
-    for (let attempt = 0; attempt < 4; attempt++) {
-      if (disposed || currentSyncToken() !== token) {
-        throw new Error('引擎已变更或插件正在卸载，同步中止')
-      }
-      let response = null
-      try {
-        response = await fetch(url, {
-          headers: { accept: 'application/json' },
-          signal: AbortSignal.timeout(Math.max(1000, Math.min(15000, deadline - Date.now()))),
-        })
-        if (!response.ok) {
-          lastError = new Error(`模型列表请求失败：HTTP ${response.status} (${url})`)
-          try { await response.body?.cancel() } catch { }
-        } else {
-          try {
-            const payload = await response.json()
-            if (!payload || typeof payload !== 'object') throw new Error('响应不是 JSON 对象')
-            const data = Array.isArray(payload.data) ? payload.data : []
-            const fetched = data.length
-            const mapped = data.map(toDshModel).filter(Boolean)
-            return { url, fetched, mapped }
-          } catch (error) {
-            lastError = new Error(`模型列表解析失败 (${url})：${String(error?.message ?? error)}`)
-          }
-        }
-      } catch (error) {
-        lastError = error
-      }
-      if (attempt < 3 && Date.now() + 400 < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 400))
-      }
-    }
-    throw lastError || new Error(`模型列表请求失败 (${url})`)
-  }
-
-  async function writeProviderPatch(patch, token) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (disposed || currentSyncToken() !== token) {
-        throw new Error('引擎已变更或插件正在卸载，放弃写入')
-      }
-      const descriptor = providerDescriptor()
-      const current = descriptor?.value && typeof descriptor.value === 'object' ? descriptor.value : {}
-      const merged = buildProviderPatch(current, patch.baseURL, patch.models)
-      try {
-        const result = await ensureProviderRow(merged, token)
-        return { ok: true, merged, action: result.action }
-      } catch (error) {
-        const message = String(error?.message ?? error)
-        const conflict = /revision|conflict|stale/i.test(message)
-        diag(`sync update failed (attempt ${attempt + 1}${conflict ? ', conflict' : ''}): ${message}`)
-        if (!conflict || attempt === 2) throw error
-      }
-    }
-    throw new Error('模型路由写入失败')
-  }
-
-  async function syncModelsFromEngine(token) {
-    const live = engine.status()
-    if (live.state !== 'ready' || !live.gatewayUrl) {
-      throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
-    }
-    const base = live.gatewayUrl
-    const gateway = await fetchGatewayModels(base, token)
-    if (gateway.mapped.length === 0) {
-      const removedRow = await removeProviderRow(token)
-      emptySyncUntilByToken.set(token, Date.now() + EMPTY_SYNC_COOLDOWN_MS)
-      ctx.logger?.warn?.(`[dsh-magpie] gateway reports no models; ${removedRow ? 'removed' : 'no'} Magpie provider row`)
-      return {
-        ok: true,
-        source: base,
-        fetched: gateway.fetched,
-        usable: 0,
-        added: 0,
-        updated: 0,
-        removed: 0,
-        total: 0,
-        credentialOk: true,
-        credentialError: null,
-        gatewayModels: false,
-        rowRemoved: removedRow,
-      }
-    }
-    const descriptor = providerDescriptor()
-    const current = descriptor?.value && typeof descriptor.value === 'object' ? descriptor.value : {}
-    const { models, added, updated, removed } = mergeModels(current.models, gateway.mapped)
-    const patch = {
-      baseURL: base,
-      models,
-      apiKeyEnv: current.apiKeyEnv || MAGPIE_GATEWAY_CREDENTIAL,
-    }
-    const wrote = await writeProviderPatch(patch, token)
-
-    let credentialOk = true
-    let credentialError = null
-    if (wrote.merged.apiKeyEnv) {
-      try {
-        const existingCredential = await ctx.credentials?.resolve?.(wrote.merged.apiKeyEnv)
-        if (!existingCredential) {
-          await ctx.credentials?.set?.(wrote.merged.apiKeyEnv, 'magpie')
-        }
-      } catch (error) {
-        credentialOk = false
-        credentialError = String(error?.message ?? error)
-        ctx.logger?.warn?.(`[dsh-magpie] could not ensure gateway credential: ${credentialError}`)
-      }
-    }
-    ctx.logger?.info?.(`[dsh-magpie] loaded ${gateway.mapped.length} models from ${gateway.url} (added ${added}, updated ${updated}, removed ${removed})`)
-    return {
-      ok: credentialOk,
-      source: base,
-      fetched: gateway.fetched,
-      usable: gateway.mapped.length,
-      added,
-      updated,
-      removed,
-      total: models.length,
-      credentialOk,
-      credentialError,
-      gatewayModels: true,
-      action: wrote.action,
-      ...(credentialOk ? {} : { error: `模型已同步，但凭据未就绪：${credentialError}` }),
-    }
-  }
-
-  async function runSyncForToken(token) {
-    if (disposed) throw new Error('插件正在卸载')
-    const sync = syncModelsFromEngine(token)
-    return trackSync(sync)
-  }
-
-  async function performSync() {
-    const token = currentSyncToken()
-    if (!token) throw new Error('内置 Magpie 引擎未运行。请先在插件详情页启动引擎，再加载模型。')
-    const generation = tokenGeneration(token)
-    if (syncInFlight && syncInFlight.token === token) return syncInFlight.promise
-    if (syncInFlight) {
-      try { await syncInFlight.promise } catch { }
-    }
-    const nextToken = currentSyncToken()
-    if (!nextToken || nextToken !== token || tokenGeneration(nextToken) !== generation || disposed) {
-      throw new Error('引擎已变更或插件正在卸载，同步中止')
-    }
-    const promise = runSyncForToken(token)
-    syncInFlight = { token, promise }
-    try {
-      const result = await promise
-      if (currentSyncToken() === token) {
-        autoSyncedToken = token
-        if (result.gatewayModels) emptySyncUntilByToken.delete(token)
-      }
-      return result
-    } catch (error) {
-      if (autoSyncedToken === token) autoSyncedToken = null
-      throw error
-    } finally {
-      if (syncInFlight && syncInFlight.promise === promise) syncInFlight = null
-    }
-  }
-
-  async function syncIfEngineChanged() {
-    if (disposed) return
-    const token = currentSyncToken()
-    if (!token) return
-    if (autoSyncedToken === token) return
-    const until = emptySyncUntilByToken.get(token) || 0
-    if (until > Date.now()) return
-    emptySyncUntilByToken.delete(token)
-    try {
-      const result = await performSync()
-      if (!result.ok) {
-        diag(`sync completed without credential: ${result.credentialError}`)
-      }
-      ctx.logger?.info?.(`[dsh-magpie] auto-synced ${result.usable} models after engine start (${token})`)
-    } catch (error) {
-      diag(`auto-sync failed: ${String(error?.message ?? error)}`)
-      ctx.logger?.warn?.(`[dsh-magpie] auto model sync after engine start failed: ${String(error?.message ?? error)}`)
-    }
-  }
-  function requestSync() {
-    trackSync(syncIfEngineChanged())
-  }
-
-  registerRoute({
-    kind: 'exact',
-    path: '/api/dsh-magpie/load-models',
-    handler: async (req, res) => {
-      if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
-      if (!admit(req, res)) return
-      try {
-        const result = await performSync()
-        sendJson(res, 200, result)
-      } catch (error) {
-        sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
-      }
-    },
-  })
-
   registerRoute({
     kind: 'exact',
     path: '/api/dsh-magpie/install/status',
@@ -735,7 +376,6 @@ export function apply(ctx) {
       const s = engine.status()
       const managed = managedBinaryInfo(DATA_DIR)
       const detection = await detectExistingMagpieCached({ dataDir: DATA_DIR })
-      await syncIfEngineChanged()
       sendJson(res, 200, {
         ok: true,
         installed: managed.exists,
@@ -795,7 +435,6 @@ export function apply(ctx) {
         if (disposed || epoch !== operationEpoch) return
         bumpEpoch()
         ctx.logger?.info?.(`[dsh-magpie] manual install finished: ${result.tag}`)
-        requestSync()
       }).catch((error) => {
         ctx.logger?.warn?.(`[dsh-magpie] manual install failed: ${String(error?.message ?? error)}`)
       })
@@ -849,7 +488,6 @@ export function apply(ctx) {
       if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
       if (!admit(req, res)) return
       const s = engine.status()
-      await syncIfEngineChanged()
       sendJson(res, 200, {
         ok: true,
         state: s.state,
@@ -875,7 +513,6 @@ export function apply(ctx) {
           return sendJson(res, 503, { ok: false, error: String(error?.message ?? error) })
         }
       }
-      requestSync()
       sendJson(res, 200, { ok: true, url: `${UI_MOUNT}/` })
     },
   })
@@ -898,7 +535,6 @@ export function apply(ctx) {
           if (engine.status().state === 'ready') break
           await new Promise((resolve) => setTimeout(resolve, 150))
         }
-        if (engine.status().state === 'ready') requestSync()
         for (let attempt = 0; attempt < 3; attempt++) {
           try {
             await engine.proxy(req, res, upstreamPath + url.search)
@@ -909,7 +545,6 @@ export function apply(ctx) {
             if (attempt === 2) throw error
             if (epochChanged(epoch)) throw new Error('engine changed during GUI request; retry')
             await engine.start()
-            if (engine.status().state === 'ready') requestSync()
             await new Promise((resolve) => setTimeout(resolve, 150))
           }
         }
@@ -936,7 +571,6 @@ export function apply(ctx) {
             if (epochChanged(epoch)) throw new Error('engine changed during start; retry')
             if (before !== s.state || s.state === 'ready') {
               bumpEpoch()
-              if (s.state === 'ready') requestSync()
             }
             sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/`, error: s.error })
           } else if (action === 'stop') {
@@ -952,7 +586,6 @@ export function apply(ctx) {
             if (epochChanged(epoch)) throw new Error('engine changed during reset; retry')
             const s = await engine.start()
             bumpEpoch()
-            if (s.state === 'ready') requestSync()
             sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/` })
           }
         } catch (error) {
@@ -976,7 +609,7 @@ export function apply(ctx) {
         ctx.logger?.warn?.(`[dsh-magpie] automatic engine start ended in state=${s.state}: ${s.error ?? ''}`)
         return
       }
-      ctx.logger?.info?.(`[dsh-magpie] engine started at ${s.gatewayUrl}; model sync pending on the next request`)
+      ctx.logger?.info?.(`[dsh-magpie] engine started at ${s.gatewayUrl}`)
     } catch (error) {
       if (!disposed) ctx.logger?.warn?.(`[dsh-magpie] automatic engine start failed: ${String(error?.message ?? error)}`)
     }
@@ -989,10 +622,6 @@ export function apply(ctx) {
     for (const disposer of disposers) disposer()
     if (!removeStarted && !purgeTimer) disposeUninstallEvents()
     invalidateDuplicateCache()
-    await Promise.race([
-      Promise.allSettled([...pendingSyncs]),
-      new Promise((resolve) => setTimeout(resolve, 2000)),
-    ])
     await engine.close()
   }
 }
