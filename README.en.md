@@ -25,10 +25,10 @@ Add a **Model workbench** entry to the DSH sidebar. Clicking it shows the offici
 | **🔁 Configurable GitHub mirror** | Set a custom mirror prefix to speed up binary downloads; saved permanently. For security, release metadata and checksums always come from official GitHub. |
 | **🔍 Duplicate detection** | Detects only other Magpie plugins inside DSH and warns you, avoiding duplicated resources. |
 | **🧩 Self-contained instance** | The engine runs in a DSH-managed private directory with random ports; it never calls or interferes with an external Magpie installation. |
-| **⚡ Starts with DSH** | When the engine is installed it starts automatically on every DSH launch and re-syncs models, so the route always points at the current gateway; when it is not installed the start is skipped (never auto-downloaded). Manual start/stop and on-demand start from the workbench remain available. |
-| **🔄 Auto sync + manual model loading** | The engine **automatically syncs once after every start**: it pulls the model list from the built-in gateway, merges it into the bundle's own `llm-pi-ai-magpie` provider row and points `baseURL` at the current gateway (the random port changes on each restart). A **Load models** button on the left of the workbench toolbar re-syncs at any time. The model list mirrors the gateway: missing ids are added, existing ones get refreshed, and ids no longer served by the gateway are removed so no dead routes remain. If the gateway temporarily returns an empty list, the existing models are kept (DSH rejects an empty model route at startup; clearing it would prevent DSH from starting). They are restored automatically once the gateway recovers. The provider row is supplied by the bundle's `cordis.patch.yml` (llm-pi-ai must be enabled); the plugin updates only `baseURL` and the model list, preserving your `apiKeyEnv` and other fields. |
+| **⚡ Starts with DSH** | When the engine is installed it starts automatically on every DSH launch; when it is not installed the start is skipped (never auto-downloaded). Manual start/stop and on-demand start from the workbench remain available. |
+| **🔗 Models come from Magpie's official integration** | The plugin **does not sync models or write any provider itself**. Models are managed entirely by Magpie's official "Connect to DeepSeek Harness" feature (which writes the `magpie-ai` provider, default model, etc.). Use the official integration inside the embedded Magpie GUI to configure models. This avoids conflicting with the desktop Magpie model settings. |
 | **🗑️ Manual engine uninstall** | An "Uninstall engine" button on the plugin detail page removes the engine binary and private data, while **keeping** the GitHub mirror config; click **Install engine** again to reinstall. |
-| **🧹 Uninstall follows DSH's official mechanism** | When you remove the bundle from the DSH plugin panel, the plugin detects the genuine uninstall through the official `plugin-manager/operation` event (`settled/remove/applied`) and then stops the Magpie child process, removes the engine binary, private data directory and GitHub mirror config. The `llm-pi-ai-magpie` provider row is part of the bundle and disappears with it automatically. Updates, disabling, HMR reloads and DSH shutdown do not trigger cleanup. |
+| **🧹 Uninstall follows DSH's official mechanism** | When you remove the bundle from the DSH plugin panel, the plugin detects the genuine uninstall through the official `plugin-manager/operation` event (`settled/remove/applied`) and then stops the Magpie child process, removes the engine binary, private data directory and GitHub mirror config. The plugin writes no provider, so uninstall needs no model-route restoration. Updates, disabling, HMR reloads and DSH shutdown do not trigger cleanup. |
 
 The plugin UI follows DSH's official design language: controls use host theme tokens and the sidebar glyph is an outlined icon matching native entries. The official engine GUI itself is left untouched. UI text goes through DSH's Client locale service and follows the host language.
 
@@ -53,7 +53,7 @@ Install & configuration card on the plugin detail page:
 - An **Install engine** entry (disabled while the engine is installed; uninstall the engine first to install again)
 - GitHub mirror config, start/stop and uninstall engine in one place
 
-Model workbench: sidebar entry → main-area iframe with the official Magpie GUI; **Load models** sits on the left of the toolbar, **Plugin details** on the right. If the engine is missing, the panel offers a direct jump back to this plugin's detail page.
+Model workbench: sidebar entry → main-area iframe with the official Magpie GUI; **Plugin details** on the toolbar. If the engine is missing, the panel offers a direct jump back to this plugin's detail page. Configure models through the official Magpie GUI's integration feature.
 
 ## Installation
 
@@ -72,8 +72,7 @@ Requires a working DeepSeek Harness (DSH) installation. Install only through the
 2. If the official download is slow, set a GitHub mirror prefix under **GitHub mirror** and save, then download again.
    > **Note**: for security, release metadata and `SHA256SUMS` are always fetched from official GitHub, so official GitHub must be reachable; the mirror only accelerates the binary download and cannot replace it.
 3. After download, click **Start engine**, or open **Model workbench** from the sidebar to start on demand.
-4. **Models sync automatically once after the engine starts**: the plugin reads the model list from the **built-in engine's** current gateway, merges it into the bundle's `llm-pi-ai-magpie` provider row (adds missing ids, refreshes metadata of existing ones, removes ids no longer served by the gateway to avoid dead routes), and points that provider's `baseURL` at the built-in engine gateway so DSH calls these models through the built-in instance too. Once synced, the models appear in DSH's model picker. To re-sync at any time, click **Load models** on the left of the workbench toolbar.
-   > The built-in engine uses a random port that changes on restart; each automatic sync after start updates `baseURL` to the new port, so no manual action is needed.
+4. **Models are managed by Magpie's official integration**: the plugin does not sync models itself. Use the official "Connect to DeepSeek Harness" feature inside the embedded Magpie GUI — Magpie writes the models into the `magpie-ai` provider and sets the default model. Models are maintained upstream, avoiding conflicts with the desktop Magpie settings.
 5. To remove only the engine but keep the plugin, click **Uninstall engine** on the detail page and confirm: this removes the engine binary and private data, but **keeps** the GitHub mirror config; click **Install engine** again to reinstall the engine.
 6. To remove this plugin, uninstall it from DSH's plugin panel. Removal follows DSH's official plugin lifecycle: the plugin watches the official uninstall event and, once the removal settles, stops the Magpie child process and removes `~/.dsh/dsh-magpie-engine`, `~/.dsh/magpie-shell-engine`, `~/.dsh/dsh-magpie-settings.json` and the migration marker — leaving no residue. Updates, disabling, HMR reloads and DSH shutdown keep all data.
 
@@ -101,18 +100,17 @@ All endpoints only accept loopback addresses (`127.0.0.1` / `localhost`):
 | Workbench says the engine is not installed | Click **Go to install** in the panel to open this plugin's detail page directly. |
 | Files remain after uninstall | Uninstall removes the engine, data and mirror config; on Windows a brief file lock is retried. If residue remains after a moment, delete manually: `~/.dsh/dsh-magpie-engine`, `~/.dsh/magpie-shell-engine`, `~/.dsh/dsh-magpie-settings.json`, `~/.dsh/.dsh-magpie-legacy-migrated`. |
 | Another Magpie plugin detected | This plugin uses a fully independent instance (own directory and random ports), so there is no conflict; decide whether you need two instances. |
-| Loading models says the engine is not running | Click **Start engine** on the detail page, then click **Load models** in the workbench. Sync only reads the built-in engine, never the desktop Magpie. |
-| Models fail to call after restarting DSH | The engine auto-syncs after each start and updates `baseURL` to the new port; if models still fail, check the engine is running or click **Load models** once manually. |
-| `No API key` or `needs an api` after sync | The sync endpoint ensures a placeholder `MAGPIE_GATEWAY_KEY` and writes back the full provider profile, so this should not occur; if it does, restart DSH to load the latest plugin code. |
+| No models in the workbench | The plugin does not sync models itself. Use Magpie's official "Connect to DeepSeek Harness" feature inside the embedded GUI, which writes the `magpie-ai` provider. |
+| Models fail to call after restarting DSH | Models are managed by Magpie's official integration; check its connection status in the Magpie GUI. The plugin does not modify any model routes. |
 | UI did not update after code changes | Press DSH's refresh button once (or restart DSH) to load the latest plugin code. |
 
 ## Structure
 
 ```
 DSH-Magpie/
-├── index.js               # Host: routes, install config, engine lifecycle, model sync (load-models)
+├── index.js               # Host: routes, install config, engine lifecycle
 ├── magpie-engine.js       # Engine: download & verify, process management, UI reverse proxy under the DSH origin, duplicate detection
-├── client.js              # Client: sidebar entry, iframe panel, install/config card, toolbar "Load models"
+├── client.js              # Client: sidebar entry, iframe panel, install/config card
 ├── cordis.patch.yml       # DSH Loader patch
 ├── locale/                # English & Chinese display metadata
 ├── icon.svg               # Plugin icon
