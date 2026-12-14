@@ -611,12 +611,14 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     for (const dir of [agentHome, roaming, local, configDir, cache, data, stateDir, path.join(configDir, 'magpie')]) {
       await fsp.mkdir(dir, { recursive: true })
     }
+    const realDshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
     Object.assign(env, {
       HOME: agentHome, USERPROFILE: agentHome,
       APPDATA: roaming, LOCALAPPDATA: local,
       XDG_CONFIG_HOME: configDir, XDG_CACHE_HOME: cache,
       XDG_DATA_HOME: data, XDG_STATE_HOME: stateDir,
       MAGPIE_NO_SHORTCUT: '1',
+      DSH_HOME: realDshHome,
     })
 
     const MAX_BOOT_ATTEMPTS = 3
