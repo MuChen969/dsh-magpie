@@ -37,7 +37,7 @@ The plugin UI follows DSH's official design language: controls use host theme to
 The embedded official GUI is a **third-party executable downloaded from GitHub**. This plugin:
 
 - verifies the binary against the official `SHA256SUMS` twice (after download and again after it lands on disk) and refuses it on mismatch; release metadata and checksums always come from official GitHub, so a mirror cannot influence the result;
-- passes the child process only 15 platform-essential environment variables, never DSH credentials;
+- passes the child process only platform-essential environment variables, never DSH credentials. To let the official Magpie GUI's "Connect to DeepSeek Harness" locate and write DSH config, `DSH_HOME` (pointing at the real local DSH config directory) is passed to the child — this means the program can read/write DSH profile config (including model routes); be aware of this trust boundary. Other sensitive variables are still withheld;
 - only downloads from public hosts: a mirror hostname is resolved first and refused when it points at a loopback, private, link-local or cloud-metadata address, and redirects may only go to GitHub-owned hosts;
 - accepts only loopback Host and same-origin `Sec-Fetch-Site`/`Origin` on every plugin HTTP route; cross-site requests get 403.
 
