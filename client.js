@@ -15,9 +15,6 @@ window.__ModuleLoader__.load({
       'error.stopFailed': '停止引擎失败',
       'error.uninstallFailed': '卸载引擎失败',
       'panel.title': '模型工作台',
-      'panel.loadModels': '加载模型',
-      'panel.loading': '加载中',
-      'panel.loadModelsHint': '从内置 Magpie 引擎读取模型列表并同步到 DSH（引擎启动时已自动同步一次，可随时手动重新同步）',
       'panel.details': '插件详情',
       'panel.checking': '正在检查安装状态。',
       'panel.starting': '正在启动官方 Magpie 界面。',
@@ -26,9 +23,6 @@ window.__ModuleLoader__.load({
       'panel.needInstallDesc': '请点击下方按钮前往插件详情页安装引擎。',
       'panel.needInstallAction': '安装引擎',
       'panel.navUnavailable': '未找到插件导航服务。请点击左侧边栏的「插件」，在列表中选择 DSH-Magpie 打开详情页后安装引擎。',
-      'panel.syncDone': '已从内置引擎同步 {fetched} 个模型（新增 {added}，更新 {updated}，移除 {removed}）',
-      'panel.syncEmpty': '内置引擎暂无可用模型，已移除 Magpie 模型配置；网关恢复后会自动重新添加。',
-      'panel.syncFailed': '加载模型失败：{error}',
 
       'status.failed': '状态获取失败',
       'status.installing': '引擎安装中',
@@ -91,9 +85,6 @@ window.__ModuleLoader__.load({
       'error.stopFailed': 'Could not stop the engine',
       'error.uninstallFailed': 'Could not uninstall the engine',
       'panel.title': 'Model workbench',
-      'panel.loadModels': 'Load models',
-      'panel.loading': 'Loading',
-      'panel.loadModelsHint': 'Read the model list from the built-in Magpie engine and sync it into DSH. The engine also syncs once on start; re-sync at any time.',
       'panel.details': 'Bundle details',
       'panel.checking': 'Checking installation status.',
       'panel.starting': 'Starting the official Magpie interface.',
@@ -102,9 +93,6 @@ window.__ModuleLoader__.load({
       'panel.needInstallDesc': 'Open the bundle details page to install the engine.',
       'panel.needInstallAction': 'Install engine',
       'panel.navUnavailable': 'Plugin navigation is unavailable. Open Plugins from the left sidebar, select DSH-Magpie, and install the engine from its details page.',
-      'panel.syncDone': 'Synced {fetched} models from the built-in engine ({added} added, {updated} updated, {removed} removed)',
-      'panel.syncEmpty': 'The built-in engine has no models available; the Magpie model route was removed and will be re-added automatically when models return.',
-      'panel.syncFailed': 'Model sync failed: {error}',
 
       'status.failed': 'Status unavailable',
       'status.installing': 'Installing engine',
@@ -328,36 +316,12 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState(null)
       const [navHint, setNavHint] = React.useState(null)
       const [state, setState] = React.useState('checking')
-      const [modelsSync, setModelsSync] = React.useState(null)
-      const modelsToastTimer = React.useRef(null)
       const frameRef = React.useRef(null)
       const detachRef = React.useRef(null)
 
-      function notifyModels(result) {
-        setModelsSync(result)
-        if (modelsToastTimer.current) clearTimeout(modelsToastTimer.current)
-        modelsToastTimer.current = setTimeout(() => setModelsSync(null), result.error ? 6000 : 3500)
-      }
       React.useEffect(() => () => {
-        if (modelsToastTimer.current) clearTimeout(modelsToastTimer.current)
         if (detachRef.current) detachRef.current()
       }, [])
-
-      async function onLoadModels() {
-        if (modelsSync?.busy) return
-        setModelsSync({ busy: true, result: null, error: null })
-        try {
-          const data = await apiPost('/load-models', {})
-          if (!data.ok) throw new Error(data.error || t('panel.syncFailed', { error: '' }))
-          notifyModels({
-            busy: false,
-            result: data.rowRemoved ? t('panel.syncEmpty') : t('panel.syncDone', { fetched: data.fetched, added: data.added, updated: data.updated, removed: data.removed ?? 0 }),
-            error: null,
-          })
-        } catch (err) {
-          notifyModels({ busy: false, result: null, error: t('panel.syncFailed', { error: err?.message ?? err }) })
-        }
-      }
 
       function openInstallPage() {
         if (typeof navigateToBundle === 'function' && navigateToBundle(BUNDLE_NAME)) {
@@ -405,25 +369,9 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-magpie-toolbar' },
           h('button', {
             className: btnClass('ghost', 'sm'),
-            style: { marginRight: 'auto' },
-            title: t('panel.loadModelsHint'),
-            disabled: Boolean(modelsSync?.busy),
-            onClick: onLoadModels,
-          }, modelsSync?.busy
-            ? h('span', {}, h(Spinner, { small: true }), t('panel.loading'))
-            : t('panel.loadModels')),
-          h('button', {
-            className: btnClass('ghost', 'sm'),
             onClick: openInstallPage,
           }, t('panel.details')),
         ),
-        modelsSync && !modelsSync.busy
-          ? h('div', {
-              role: 'status',
-              className: 'dsh-magpie-toast',
-              'data-kind': modelsSync.error ? 'error' : 'success',
-            }, modelsSync.error || modelsSync.result)
-          : null,
         error ? h('div', { className: 'dsh-magpie-notice dsh-magpie-notice--banner', 'data-tone': 'error', role: 'alert' }, error) : null,
         navHint
           ? h('div', {
