@@ -576,6 +576,36 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     }
   }
 
+  async function hideOtherAgents() {
+    const cookie = `magpie_web_${webPort}=${webKey}`
+    const headers = { cookie, accept: 'application/json' }
+    try {
+      const stateRes = await loopbackFetch(`${webBase}/api/state`, {
+        headers, redirect: 'error', signal: AbortSignal.timeout(3000),
+      })
+      if (!stateRes.ok) return
+      const snapshot = await stateRes.json()
+      const agents = Array.isArray(snapshot.agents) ? snapshot.agents : []
+      const hidden = agents.map((a) => a && a.id).filter((id) => typeof id === 'string' && id !== 'dsh')
+      if (!hidden.length) return
+      const order = agents.map((a) => a && a.id).filter((id) => typeof id === 'string')
+      const arrangeRes = await loopbackFetch(`${webBase}/api/agents/arrange`, {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json' },
+        body: JSON.stringify({ order, hidden, shown: [] }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
+      })
+      if (arrangeRes.ok) {
+        logger?.info?.(`[magpie-engine] hid non-DSH agents from the official GUI: ${hidden.join(', ')}`)
+      } else {
+        logger?.warn?.(`[magpie-engine] could not hide other agents: HTTP ${arrangeRes.status}`)
+      }
+    } catch (error) {
+      logger?.warn?.(`[magpie-engine] could not hide other agents: ${String(error?.message ?? error)}`)
+    }
+  }
+
   async function boot() {
     assertOpen()
     const info = managedBinaryInfo(dataDir)
@@ -703,6 +733,7 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
               state = 'ready'
               error = null
               logger?.info?.('[magpie-engine] official Web UI and gateway ready')
+              await hideOtherAgents()
               return status()
             }
           }
