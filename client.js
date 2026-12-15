@@ -57,7 +57,6 @@ window.__ModuleLoader__.load({
       'panel.needInstallTitle': 'Magpie 引擎尚未安装',
       'panel.needInstallDesc': '请点击下方按钮前往插件详情页安装引擎。',
       'panel.needInstallAction': '安装引擎',
-      'panel.navUnavailable': '未找到插件导航服务。请点击左侧边栏的「插件」，在列表中选择 DSH-Magpie 打开详情页后安装引擎。',
 
       'status.failed': '状态获取失败',
       'status.installing': '引擎安装中',
@@ -131,7 +130,6 @@ window.__ModuleLoader__.load({
       'panel.needInstallTitle': 'The Magpie engine is not installed',
       'panel.needInstallDesc': 'Open the bundle details page to install the engine.',
       'panel.needInstallAction': 'Install engine',
-      'panel.navUnavailable': 'Plugin navigation is unavailable. Open Plugins from the left sidebar, select DSH-Magpie, and install the engine from its details page.',
 
       'status.failed': 'Status unavailable',
       'status.installing': 'Installing engine',
@@ -189,11 +187,8 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'magpie-workbench'
     const GUI_API = '/api/dsh-magpie/gui'
     const API_BASE = '/api/dsh-magpie'
-    const BUNDLE_NAME = 'dsh-magpie'
 
     let t = (key) => key
-
-    let navigateToBundle = null
 
     const BRIDGE_CHANNEL = 'dsh-magpie:appearance'
     const appearance = { theme: null, locale: null }
@@ -377,7 +372,6 @@ window.__ModuleLoader__.load({
     function WorkbenchPanel() {
       const [url, setUrl] = React.useState(null)
       const [error, setError] = React.useState(null)
-      const [navHint, setNavHint] = React.useState(null)
       const [state, setState] = React.useState('checking')
       const [view, setView] = React.useState('workbench')
       const frameRef = React.useRef(null)
@@ -388,11 +382,8 @@ window.__ModuleLoader__.load({
       }, [])
 
       function openInstallPage() {
-        if (typeof navigateToBundle === 'function' && navigateToBundle(BUNDLE_NAME)) {
-          setNavHint(null)
-          return
-        }
-        setNavHint(t('panel.navUnavailable'))
+        // 设置入口已统一到工作台工具栏，直接在工作台内打开设置视图。
+        setView('settings')
       }
 
       React.useEffect(() => {
@@ -454,13 +445,6 @@ window.__ModuleLoader__.load({
           ? h('div', { className: 'dsh-magpie-view' }, h(InstallCard))
           : null,
         error ? h('div', { className: 'dsh-magpie-notice dsh-magpie-notice--banner', 'data-tone': 'error', role: 'alert' }, error) : null,
-        navHint
-          ? h('div', {
-              role: 'status',
-              className: 'dsh-magpie-notice dsh-magpie-notice--banner',
-              'data-tone': 'info',
-            }, navHint)
-          : null,
         url
           ? h('iframe', {
               // Keep the iframe mounted while the settings view is open so the
@@ -1034,19 +1018,6 @@ window.__ModuleLoader__.load({
           return () => window.removeEventListener('message', onMessage)
         }, 'dsh-magpie: iframe appearance handshake')
 
-        const readNavigation = () => {
-          try {
-            return ctx.get('pluginNavigation') ?? null
-          } catch {
-            return null
-          }
-        }
-        navigateToBundle = (name) => {
-          const navigation = readNavigation()
-          if (!navigation || typeof navigation.openBundle !== 'function') return false
-          navigation.openBundle(name)
-          return true
-        }
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register(
             { name: 'sidebar.panellist', id: PANEL_ID, order: 8, label: () => t('panel.title') },
@@ -1057,12 +1028,6 @@ window.__ModuleLoader__.load({
           ctx.slots.register(
             { name: 'main', key: PANEL_ID },
             WorkbenchPanel,
-          ),
-        )
-        ctx.slots.inject('plugins.bundle.config', () =>
-          ctx.slots.register(
-            { name: 'plugins.bundle.config', key: 'dsh-magpie' },
-            InstallCard,
           ),
         )
       },
