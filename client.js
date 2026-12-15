@@ -11,31 +11,32 @@ window.__ModuleLoader__.load({
       try {
         const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
         const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
-        return { Button }
+        const settingsIcon = Button && typeof primitives.IconSettingsOutlineRegular === 'function'
+          ? primitives.IconSettingsOutlineRegular : null
+        return { Button, settingsIcon }
       } catch {
-        return { Button: null }
+        return { Button: null, settingsIcon: null }
       }
     })()
 
+    // Fallback glyph only when the host does not export the official settings icon.
     function GearGlyph({ size = 16 } = {}) {
       return h('span', {
         'aria-hidden': true,
         style: {
           display: 'inline-block', flex: 'none', width: size, height: size,
-          backgroundColor: 'currentColor',
-          WebkitMaskImage: GEAR_MASK, maskImage: GEAR_MASK,
-          WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
-          WebkitMaskPosition: 'center', maskPosition: 'center',
-          WebkitMaskSize: 'contain', maskSize: 'contain',
+          border: '1.5px solid currentColor', borderRadius: '50%',
+          position: 'relative', boxSizing: 'border-box',
         },
-      })
+      }, h('span', {
+        style: {
+          position: 'absolute', inset: '28%', border: '1px solid currentColor',
+          borderRadius: '50%', boxSizing: 'border-box',
+        },
+      }))
     }
 
     const LOCALE_NS = 'dsh-magpie'
-
-    // User-provided gear icon, extracted to a transparent mask. Rendered with
-    // currentColor so it follows the host theme in both light and dark modes.
-    const GEAR_MASK = 'url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABcAAAAXCAYAAADgKtSgAAABfklEQVR42rWVv0oDQRDGf3eJQiwFCxtBIQQhaCXBXlMKeQYxWOQFLAVFH0DBmMLe2kYDvoKNhZIUQbAwBBsRCzVjMyfDsuclF2/h2N1v/uzOtzczgYiQ1ciPqFcHZs3+BbhItBKRpK8i/lFJsg1GoOULyAF7BjsCvpMi9wn3gVVdF9TxKXBsdBaVqmvgQ7E7tY2lZdcT/ltM2O8e3XocLaGGClAFhrruAE+eCBeAorG90XXu19ac1NLTazE33RSRhs4+eU3tmxFmhbcqLHsMW074LY/OisraPuclFQ4coy3FeyJyoLMobvVeFS/6nNvbFw3WVayg+4Luu0Zn2b21iBA6jxSmzPRhUoZGtPRT0jL4i5b2hA9aVtlVhNkM7QAbwBJw7wS4A1wCJeARaHtIiP75XgTYJMoDn54kegCex0iiKa1H2aa/W7jOgHmncFWBE6Bh9JrAjN7WFq5z6yxNyQ2BQ6VwetJmsR7TLNb+o1kAbANz47a5IMsGHZLh+AEzEjszsFc9ewAAAABJRU5ErkJggg==")'
 
     const zh = {
       'error.statusFailed': '状态获取失败',
@@ -429,6 +430,9 @@ window.__ModuleLoader__.load({
       const toolbarButton = inSettings
         ? { label: t('panel.back'), onClick: () => setView('workbench') }
         : { label: t('panel.settings'), onClick: () => setView('settings') }
+      const toolbarIcon = (size) => UI.settingsIcon
+        ? h(UI.settingsIcon, { size })
+        : h(GearGlyph, { size })
       return h(
         'div',
         { className: 'dsh-magpie-workbench' },
@@ -438,7 +442,7 @@ window.__ModuleLoader__.load({
             ? h(UI.Button, {
                 variant: 'toolbar',
                 size: 'sm',
-                icon: h(GearGlyph, { size: 16 }),
+                icon: toolbarIcon(16),
                 onClick: toolbarButton.onClick,
                 'aria-label': toolbarButton.label,
               }, toolbarButton.label)
@@ -446,7 +450,7 @@ window.__ModuleLoader__.load({
                 className: btnClass('ghost', 'sm'),
                 onClick: toolbarButton.onClick,
               }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-                h(GearGlyph, { size: 14 }), toolbarButton.label)),
+                toolbarIcon(14), toolbarButton.label)),
         ),
         inSettings
           ? h('div', { className: 'dsh-magpie-view' }, h(InstallCard))
