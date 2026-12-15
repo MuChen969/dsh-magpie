@@ -185,10 +185,18 @@ window.__ModuleLoader__.load({
     }
 
     const PANEL_ID = 'magpie-workbench'
+    const SETTINGS_PANEL_ID = 'magpie-settings'
     const GUI_API = '/api/dsh-magpie/gui'
     const API_BASE = '/api/dsh-magpie'
 
     let t = (key) => key
+    let layout = null
+
+    function openPanel(id) {
+      try { layout?.selectPanel?.(id) } catch { }
+    }
+    function openSettingsPanel() { openPanel(SETTINGS_PANEL_ID) }
+    function openWorkbenchPanel() { openPanel(PANEL_ID) }
 
     const BRIDGE_CHANNEL = 'dsh-magpie:appearance'
     const appearance = { theme: null, locale: null }
@@ -369,11 +377,18 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function SettingsIcon(props) {
+      const raw = props && props.size
+      const size = typeof raw === 'number' && raw > 0 ? raw : 18
+      return h('span', {
+        style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size, height: size, lineHeight: 0 },
+      }, h(GearGlyph, { size }))
+    }
+
     function WorkbenchPanel() {
       const [url, setUrl] = React.useState(null)
       const [error, setError] = React.useState(null)
       const [state, setState] = React.useState('checking')
-      const [view, setView] = React.useState('workbench')
       const frameRef = React.useRef(null)
       const detachRef = React.useRef(null)
 
@@ -382,8 +397,8 @@ window.__ModuleLoader__.load({
       }, [])
 
       function openInstallPage() {
-        // 设置入口已统一到工作台工具栏，直接在工作台内打开设置视图。
-        setView('settings')
+        // 设置是独立的 main 面板，通过 layout 导航过去。
+        openSettingsPanel()
       }
 
       React.useEffect(() => {
@@ -417,11 +432,6 @@ window.__ModuleLoader__.load({
         return () => { alive = false }
       }, [])
 
-      const inSettings = view === 'settings'
-      const toolbarButton = inSettings
-        ? { label: t('panel.back'), onClick: () => setView('workbench') }
-        : { label: t('panel.settings'), onClick: () => setView('settings') }
-      const toolbarIcon = (size) => h(GearGlyph, { size })
       return h(
         'div',
         { className: 'dsh-magpie-workbench' },
@@ -431,25 +441,20 @@ window.__ModuleLoader__.load({
             ? h(UI.Button, {
                 variant: 'toolbar',
                 size: 'sm',
-                icon: toolbarIcon(16),
-                onClick: toolbarButton.onClick,
-                'aria-label': toolbarButton.label,
-              }, toolbarButton.label)
+                icon: h(GearGlyph, { size: 16 }),
+                onClick: openSettingsPanel,
+                'aria-label': t('panel.settings'),
+              }, t('panel.settings'))
             : h('button', {
                 className: btnClass('ghost', 'sm'),
-                onClick: toolbarButton.onClick,
+                onClick: openSettingsPanel,
               }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-                toolbarIcon(14), toolbarButton.label)),
+                h(GearGlyph, { size: 14 }), t('panel.settings'))),
         ),
-        inSettings
-          ? h('div', { className: 'dsh-magpie-view' }, h(InstallCard))
-          : null,
         error ? h('div', { className: 'dsh-magpie-notice dsh-magpie-notice--banner', 'data-tone': 'error', role: 'alert' }, error) : null,
         url
           ? h('iframe', {
-              // Keep the iframe mounted while the settings view is open so the
-              // embedded engine UI state is not reloaded when toggling views.
-              style: { flex: 1, width: '100%', border: 0, background: 'var(--dsw-alias-bg-base)', display: inSettings ? 'none' : undefined },
+              style: { flex: 1, width: '100%', border: 0, background: 'var(--dsw-alias-bg-base)' },
               ref: (node) => {
                 if (detachRef.current) detachRef.current()
                 detachRef.current = null
@@ -482,6 +487,32 @@ window.__ModuleLoader__.load({
               : error
                 ? h('div', { className: 'dsh-magpie-center' }, t('panel.startFailed'))
                 : h('div', { className: 'dsh-magpie-center' }, t('panel.starting')),
+      )
+    }
+
+    // Standalone settings page: its own main panel, selected by the
+    // "magpie-settings" sidebar entry. Not folded into the workbench view.
+    function SettingsPanel() {
+      return h(
+        'div',
+        { className: 'dsh-magpie-workbench' },
+        h(Styles),
+        h('div', { className: 'dsh-magpie-toolbar' },
+          UI.Button
+            ? h(UI.Button, {
+                variant: 'toolbar',
+                size: 'sm',
+                icon: h(GearGlyph, { size: 16 }),
+                onClick: openWorkbenchPanel,
+                'aria-label': t('panel.back'),
+              }, t('panel.back'))
+            : h('button', {
+                className: btnClass('ghost', 'sm'),
+                onClick: openWorkbenchPanel,
+              }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                h(GearGlyph, { size: 14 }), t('panel.back'))),
+        ),
+        h('div', { className: 'dsh-magpie-view' }, h(InstallCard)),
       )
     }
 
@@ -995,8 +1026,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'theme'],
+      inject: ['slots', 'locale', 'theme', 'layout'],
       apply(ctx) {
+        layout = ctx.layout || null
         ctx.effect(() => ctx.locale.register(LOCALE_NS, { zh, en }), 'dsh-magpie: dictionaries')
         t = ctx.locale.bind(LOCALE_NS)
 
@@ -1028,6 +1060,20 @@ window.__ModuleLoader__.load({
           ctx.slots.register(
             { name: 'main', key: PANEL_ID },
             WorkbenchPanel,
+          ),
+        )
+        // Second, independent panel: engine settings. Registered beside the
+        // workbench with its own sidebar entry and main cell.
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register(
+            { name: 'sidebar.panellist', id: SETTINGS_PANEL_ID, order: 9, label: () => t('panel.settings') },
+            SettingsIcon,
+          ),
+        )
+        ctx.slots.inject('main', () =>
+          ctx.slots.register(
+            { name: 'main', key: SETTINGS_PANEL_ID },
+            SettingsPanel,
           ),
         )
       },
