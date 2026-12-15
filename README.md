@@ -5,7 +5,7 @@
 > 在 DeepSeek Harness 侧边栏嵌入官方 Magpie 模型管理界面。
 
 [![DSH Web Plugin](https://img.shields.io/badge/DSH-Web%20Plugin-2563eb.svg)](https://github.com/MuChen969/dsh-magpie)
-[![version](https://img.shields.io/badge/version-v1.0.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
+[![version](https://img.shields.io/badge/version-v1.1.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](#许可)
 
 🌏 [简体中文](README.md) · [English](README.en.md)
@@ -76,7 +76,7 @@
 3. 下载完成后点击「启动引擎」，或直接从侧边栏打开「模型工作台」按需启动。
 4. **模型由 Magpie 官方接入管理**：插件不自行同步模型。请在嵌入的官方 Magpie GUI 中使用其「接入 DeepSeek Harness」功能——官方会把配置的模型写入 `magpie-ai` provider 并设置默认模型。这样模型由官方维护，不会与桌面版 Magpie 冲突。
 5. 仅移除引擎而保留插件时，在插件详情页点击「卸载引擎」并确认：会删除引擎二进制与私有数据，但**保留 GitHub 镜像配置**，之后点击「安装引擎」即可重新获取引擎。
-6. 需要移除本插件时，在 DSH 的插件面板中卸载即可。卸载遵循 DSH 官方插件生命周期：插件监听官方卸载事件，在真实卸载完成后自动停止 Magpie 子进程，并清理 `~/.dsh/dsh-magpie-engine`、`~/.dsh/dsh-magpie-settings.json` 与迁移标记。插件不写入任何 provider，卸载无需还原模型配置。更新、禁用、HMR 重载与 DSH 关闭不会删除数据。
+6. 需要移除本插件时，在 DSH 的插件面板中卸载即可。卸载遵循 DSH 官方插件生命周期：插件监听官方卸载事件，在真实卸载完成后自动停止 Magpie 子进程，并清理 `~/.dsh/dsh-magpie-engine`、`~/.dsh/magpie-shell-engine`（旧版数据目录）、`~/.dsh/dsh-magpie-settings.json` 与迁移标记。插件不写入任何 provider，卸载无需还原模型配置。更新、禁用、HMR 重载与 DSH 关闭不会删除数据。
 
 ## 本地接口
 
@@ -99,7 +99,7 @@
 |---|---|
 | 下载引擎很慢或失败 | 配置可用的 GitHub 镜像前缀再下载；官方 GitHub 仍需可达（用于校验和）。 |
 | 模型工作台提示引擎未安装 | 点击面板中的「安装引擎」，会直接打开本插件详情页。 |
-| 卸载后仍有文件残留 | 卸载会清理引擎、数据与镜像配置；Windows 上若进程短暂占用目录，清理会重试。稍等片刻后若仍有残留，可手动删除：`~/.dsh/dsh-magpie-engine`、`~/.dsh/dsh-magpie-settings.json`、`~/.dsh/.dsh-magpie-legacy-migrated`。 |
+| 卸载后仍有文件残留 | 卸载会清理引擎、数据与镜像配置；Windows 上若进程短暂占用目录，清理会重试。稍等片刻后若仍有残留，可手动删除：`~/.dsh/dsh-magpie-engine`、`~/.dsh/magpie-shell-engine`、`~/.dsh/dsh-magpie-settings.json`、`~/.dsh/.dsh-magpie-legacy-migrated`。 |
 | 检测到其他 Magpie 插件 | 本插件使用完全独立的内置实例（独立目录与随机端口），不会冲突；请自行评估是否需要两份实例。 |
 | 模型工作台里没有模型 | 插件不自行同步模型。请在嵌入的官方 Magpie GUI 中使用其「接入 DeepSeek Harness」功能，由官方写入 `magpie-ai` provider。 |
 | 重启 DSH 后模型无法调用 | 模型由 Magpie 官方接入管理，请在 Magpie GUI 中检查其接入状态；插件不修改任何模型路由。 |

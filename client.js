@@ -14,6 +14,9 @@ window.__ModuleLoader__.load({
       'error.startFailed': '启动引擎失败',
       'error.stopFailed': '停止引擎失败',
       'error.uninstallFailed': '卸载引擎失败',
+      'error.maintenance': '维护操作进行中，请稍后重试',
+      'error.shuttingDown': '插件正在关闭',
+      'error.reinstalling': '引擎正在重新安装，请稍后重试',
       'panel.title': '模型工作台',
       'panel.details': '插件详情',
       'panel.checking': '正在检查安装状态。',
@@ -84,6 +87,9 @@ window.__ModuleLoader__.load({
       'error.startFailed': 'Could not start the engine',
       'error.stopFailed': 'Could not stop the engine',
       'error.uninstallFailed': 'Could not uninstall the engine',
+      'error.maintenance': 'Maintenance in progress, please retry shortly',
+      'error.shuttingDown': 'Plugin is shutting down',
+      'error.reinstalling': 'Magpie engine is being reinstalled, please retry shortly',
       'panel.title': 'Model workbench',
       'panel.details': 'Bundle details',
       'panel.checking': 'Checking installation status.',
@@ -214,9 +220,30 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // 服务端稳定的错误码 → locale key；未知 code / 无 code 时回退服务端原文。
+    const SERVER_ERROR_KEYS = {
+      maintenance: 'error.maintenance',
+      shuttingDown: 'error.shuttingDown',
+      reinstalling: 'error.reinstalling',
+    }
+    function errText(err) {
+      const code = err && typeof err === 'object' ? err.code : null
+      const key = code && SERVER_ERROR_KEYS[code]
+      if (key) return t(key)
+      return String(err?.message ?? err)
+    }
+    async function readApi(r) {
+      const data = await r.json()
+      if (data && data.ok === false && data.code && SERVER_ERROR_KEYS[data.code]) {
+        const err = new Error(t(SERVER_ERROR_KEYS[data.code]))
+        err.code = data.code
+        throw err
+      }
+      return data
+    }
     async function apiGet(path) {
       const r = await fetch(`${API_BASE}${path}`, { headers: { accept: 'application/json' } })
-      return r.json()
+      return readApi(r)
     }
     async function apiPost(path, body) {
       const r = await fetch(`${API_BASE}${path}`, {
@@ -224,7 +251,7 @@ window.__ModuleLoader__.load({
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(body ?? {}),
       })
-      return r.json()
+      return readApi(r)
     }
 
     const statusState = { snapshot: null, failed: false, listeners: new Set() }
@@ -243,12 +270,14 @@ window.__ModuleLoader__.load({
       return () => { statusState.listeners.delete(fn) }
     }
 
-    async function refreshStatus() {
+    async function refreshStatus(isAlive = () => true) {
       try {
         const info = await apiGet('/install/status')
+        if (!isAlive()) return null
         publishStatus(info, !info || info.ok === false)
         return info
       } catch {
+        if (!isAlive()) return null
         publishStatus(null, true)
         return null
       }
@@ -289,9 +318,10 @@ window.__ModuleLoader__.load({
       const [status, setStatus] = React.useState(() => sidebarStatus(statusState.snapshot, statusState.failed))
 
       React.useEffect(() => {
+        let alive = true
         const unsubscribe = subscribeStatus((info, failed) => setStatus(sidebarStatus(info, failed)))
-        void refreshStatus()
-        return unsubscribe
+        void refreshStatus(() => alive)
+        return () => { alive = false; unsubscribe() }
       }, [])
 
       return h('span', {
@@ -344,20 +374,20 @@ window.__ModuleLoader__.load({
           setState('starting')
           publishTransient('starting')
           return fetch(GUI_API, { headers: { accept: 'application/json' } })
-            .then((r) => r.json())
+            .then(readApi)
             .then((data) => {
               if (!alive) return
               if (data.ok && data.url) {
                 setUrl(data.url)
                 setError(null)
                 setState('ready')
-                void refreshStatus()
+                void refreshStatus(() => alive)
               } else {
-                throw new Error(data.error ?? t('panel.startFailed'))
+                throw new Error(data.error || t('panel.startFailed'))
               }
             })
         }).catch((err) => {
-          if (alive) setError(String(err?.message ?? err))
+          if (alive) setError(errText(err))
         })
         return () => { alive = false }
       }, [])
@@ -578,6 +608,8 @@ window.__ModuleLoader__.load({
     function UninstallEngineDialog({ onCancel, onConfirm, busy }) {
       const cancelRef = React.useRef(null)
       const panelRef = React.useRef(null)
+      const onCancelRef = React.useRef(onCancel)
+      onCancelRef.current = onCancel
 
       React.useEffect(() => {
         const previouslyFocused = document.activeElement
@@ -587,19 +619,24 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         const onKey = (event) => {
-          if (event.key === 'Escape' && !busy) { event.preventDefault(); onCancel(); return }
+          if (event.key === 'Escape' && !busy) { event.preventDefault(); onCancelRef.current(); return }
           if (event.key === 'Tab') {
             const items = panelRef.current?.querySelectorAll('button:not(:disabled)')
             if (!items || items.length === 0) { event.preventDefault(); panelRef.current?.focus(); return }
             const first = items[0]
             const last = items[items.length - 1]
-            if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus() }
-            else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+            const active = document.activeElement
+            // 边界环绕，外加焦点落在按钮集合之外（对话框外/body）时拉回对话框。
+            if (event.shiftKey && (active === first || !panelRef.current?.contains(active))) {
+              event.preventDefault(); last.focus()
+            } else if (!event.shiftKey && (active === last || !panelRef.current?.contains(active))) {
+              event.preventDefault(); first.focus()
+            }
           }
         }
         window.addEventListener('keydown', onKey, true)
         return () => window.removeEventListener('keydown', onKey, true)
-      }, [busy, onCancel])
+      }, [busy])
 
       return h('div', {
         className: 'dsh-magpie-modal-root',
@@ -689,8 +726,16 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = React.useState('')
       const [toast, setToast] = React.useState(null)
       const toastTimer = React.useRef(null)
+      const aliveRef = React.useRef(true)
+      const refreshSeq = React.useRef(0)
+
+      React.useEffect(() => {
+        aliveRef.current = true
+        return () => { aliveRef.current = false }
+      }, [])
 
       function notify(kind, text) {
+        if (!aliveRef.current) return
         setToast({ kind, text })
         if (toastTimer.current) clearTimeout(toastTimer.current)
         toastTimer.current = setTimeout(() => setToast(null), kind === 'error' ? 6000 : 3500)
@@ -699,7 +744,9 @@ window.__ModuleLoader__.load({
 
       function refresh(options = {}) {
         const { silent = false } = options
+        const seq = ++refreshSeq.current
         return apiGet('/install/status').then((data) => {
+          if (!aliveRef.current || seq !== refreshSeq.current) return null
           if (!data.ok) throw new Error(data.error || t('error.statusFailed'))
           setInfo(data)
           publishStatus(data, false)
@@ -707,7 +754,9 @@ window.__ModuleLoader__.load({
           if (!silent) notify('info', t('card.refreshDone'))
           return data
         }).catch((err) => {
-          if (!silent) notify('error', t('card.refreshFailed', { error: err?.message ?? err }))
+          if (aliveRef.current && seq === refreshSeq.current && !silent) {
+            notify('error', t('card.refreshFailed', { error: errText(err) }))
+          }
           return null
         })
       }
@@ -720,7 +769,7 @@ window.__ModuleLoader__.load({
             setInfo(data)
             setMirror(data.settings?.mirror || '')
           } else notify('error', data.error || t('error.statusFailed'))
-        }).catch((err) => { if (alive) notify('error', String(err?.message ?? err)) })
+        }).catch((err) => { if (alive) notify('error', errText(err)) })
         return () => { alive = false }
       }, [])
 
@@ -746,10 +795,10 @@ window.__ModuleLoader__.load({
             const data = await apiPost('/install', {})
             if (!data.ok) throw new Error(data.error || t('error.installRequestFailed'))
             await refresh({ silent: true })
-            await refreshStatus()
+            await refreshStatus(() => aliveRef.current)
             notify('success', t('card.installSubmitted'))
           } catch (err) {
-            notify('error', t('card.installFailed', { error: err?.message ?? err }))
+            notify('error', t('card.installFailed', { error: errText(err) }))
           }
         })
       }
@@ -762,7 +811,7 @@ window.__ModuleLoader__.load({
             await refresh({ silent: true })
             notify('success', mirror ? t('card.mirrorSaved') : t('card.mirrorCleared'))
           } catch (err) {
-            notify('error', t('card.mirrorSaveFailed', { error: err?.message ?? err }))
+            notify('error', t('card.mirrorSaveFailed', { error: errText(err) }))
           }
         })
       }
@@ -779,8 +828,8 @@ window.__ModuleLoader__.load({
             await refresh({ silent: true })
             notify('success', stopping ? t('card.stopped') : t('card.started'))
           } catch (err) {
-            await refreshStatus()
-            notify('error', (stopping ? t('card.stopFailed', { error: err?.message ?? err }) : t('card.startFailed', { error: err?.message ?? err })))
+            await refreshStatus(() => aliveRef.current)
+            notify('error', (stopping ? t('card.stopFailed', { error: errText(err) }) : t('card.startFailed', { error: errText(err) })))
           }
         })
       }
@@ -790,17 +839,19 @@ window.__ModuleLoader__.load({
       }
 
       async function doUninstallEngine() {
-        setConfirmUninstall(false)
+        // 保持对话框挂载直到操作结算，使 busy 态的 Spinner/disabled/Escape 守卫真正生效。
         await withAction('uninstall-engine', async () => {
           notify('info', t('card.uninstalling'))
           try {
             const data = await apiPost('/uninstall-engine', {})
             if (!data.ok) throw new Error(data.error || t('error.uninstallFailed'))
             await refresh({ silent: true })
-            await refreshStatus()
+            await refreshStatus(() => aliveRef.current)
             notify('success', t('card.uninstalled'))
           } catch (err) {
-            notify('error', t('card.uninstallFailed', { error: err?.message ?? err }))
+            notify('error', t('card.uninstallFailed', { error: errText(err) }))
+          } finally {
+            setConfirmUninstall(false)
           }
         })
       }

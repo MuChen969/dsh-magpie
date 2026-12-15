@@ -5,7 +5,7 @@
 > Embed the official Magpie model management GUI in the DeepSeek Harness sidebar.
 
 [![DSH Web Plugin](https://img.shields.io/badge/DSH-Web%20Plugin-2563eb.svg)](https://github.com/MuChen969/dsh-magpie)
-[![version](https://img.shields.io/badge/version-v1.0.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
+[![version](https://img.shields.io/badge/version-v1.1.0-4d93f8.svg)](https://github.com/MuChen969/dsh-magpie)
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
 🌏 [简体中文](README.md) · [English](README.en.md)
@@ -90,7 +90,6 @@ All endpoints only accept loopback addresses (`127.0.0.1` / `localhost`):
 | `GET /api/dsh-magpie/gui` | Get the GUI URL, starting the engine on demand |
 | `GET /api/dsh-magpie/ui/*` | Reverse proxy for the official Magpie GUI (pages, scripts, styles and APIs) |
 | `POST /api/dsh-magpie/start` / `stop` / `reset` | Start / stop / reset the engine |
-| `POST /api/dsh-magpie/load-models` | Manually pull models from the built-in engine and merge into the `llm-pi-ai-magpie` provider row (runs only when called) |
 
 ## FAQ
 

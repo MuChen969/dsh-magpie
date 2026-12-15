@@ -82,11 +82,19 @@ export function apply(ctx) {
     } catch {
       try {
         const text = await readFile(join(DATA_DIR, 'settings.json'), 'utf8')
-        settings = sanitizeSettings(JSON.parse(text))
+        const migrated = sanitizeSettings(JSON.parse(text))
+        settings = migrated
         settingsLoaded = true
-        await saveSettings(settings)
-        await unlink(join(DATA_DIR, 'settings.json')).catch(() => {})
-        ctx.logger?.info?.('[dsh-magpie] migrated settings out of engine data directory')
+        try {
+          await saveSettings(migrated)
+          await unlink(join(DATA_DIR, 'settings.json')).catch(() => {})
+          ctx.logger?.info?.('[dsh-magpie] migrated settings out of engine data directory')
+        } catch (error) {
+          // 写盘失败：内存仍保留迁移来的配置（writeSettings 已回滚为 migrated），
+          // 旧文件也保留供下次重试；记录警告，不静默丢弃、不误报成功。
+          settings = migrated
+          ctx.logger?.warn?.(`[dsh-magpie] could not persist migrated settings, keeping in memory: ${String(error?.message ?? error)}`)
+        }
       } catch {
         settings = { ...DEFAULT_SETTINGS }
       }
@@ -107,6 +115,7 @@ export function apply(ctx) {
     if (!settingsLoaded) {
       throw new Error('settings are still loading; retry in a moment')
     }
+    const previous = settings
     settings = sanitizeSettings({ ...settings, ...next })
     const body = JSON.stringify(settings, null, 2)
     const tmp = `${SETTINGS_FILE}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`
@@ -115,6 +124,8 @@ export function apply(ctx) {
       await writeFile(tmp, body, 'utf8')
       await rename(tmp, SETTINGS_FILE)
     } catch (error) {
+      // 写盘失败时回滚内存，避免 UI 显示"已生效"但重启后回退的分叉。
+      settings = previous
       await rm(tmp, { force: true }).catch(() => {})
       throw error
     }
@@ -157,10 +168,14 @@ export function apply(ctx) {
   async function bundleStillInstalled() {
     try {
       const bundles = await pluginManager?.listBundles?.()
-      if (!Array.isArray(bundles)) return true
+      if (!Array.isArray(bundles)) {
+        ctx.logger?.warn?.('[dsh-magpie] uninstall: listBundles() did not return an array; keeping data')
+        return true
+      }
       const self = bundles.find((b) => b && b.name === BUNDLE_PACKAGE)
       return Boolean(self && self.installed)
-    } catch {
+    } catch (error) {
+      ctx.logger?.warn?.(`[dsh-magpie] uninstall: could not confirm bundle removal, keeping data: ${String(error?.message ?? error)}`)
       return true
     }
   }
@@ -258,6 +273,7 @@ export function apply(ctx) {
   })
 
   let operationEpoch = 0
+  let maintenance = false
   function bumpEpoch() {
     operationEpoch++
     return operationEpoch
@@ -429,8 +445,11 @@ export function apply(ctx) {
       }
       const mirror = body.mirror === undefined ? undefined : normalizeMirror(body.mirror)
       try { await settingsReady } catch { }
-      if (disposed) return sendJson(res, 503, { ok: false, error: 'plugin is shutting down' })
-      const epoch = operationEpoch
+      if (disposed) return sendJson(res, 503, { ok: false, code: 'shuttingDown', error: 'plugin is shutting down' })
+      if (maintenance) return sendJson(res, 503, { ok: false, code: 'maintenance', error: 'maintenance in progress, please retry shortly' })
+      // 入口即 bump epoch：使在途的 GUI 代理请求失效并重试，避免它们用旧
+      // 端口/密钥发出注定失败的请求。engine.install 内部再按代次校验写回。
+      const epoch = bumpEpoch()
       void engine.install({ mirror }).then((result) => {
         if (disposed || epoch !== operationEpoch) return
         bumpEpoch()
@@ -448,11 +467,18 @@ export function apply(ctx) {
     handler: async (req, res) => {
       if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
       if (!admit(req, res)) return
-      const { rm } = await import('node:fs/promises')
+      if (maintenance) return sendJson(res, 503, { ok: false, code: 'maintenance', error: 'maintenance in progress, please retry shortly' })
+      // 同步置位，封住 check 与 set 之间的竞态窗口（import 是 await 挂起点）。
+      maintenance = true
       let lastRmError = null
-      bumpEpoch()
-      invalidateDuplicateCache()
       try {
+        const { rm } = await import('node:fs/promises')
+        bumpEpoch()
+        engine.cancelInstall()
+        invalidateDuplicateCache()
+        // 与在途安装串行化：先取消并等待其结算，避免下载完成后把二进制
+        // 写回已被删除的目录或再次拉起子进程。
+        await engine.waitForInstallSettled()
         try { await engine.stop() } catch { }
         for (let attempt = 0; attempt < 10; attempt++) {
           try {
@@ -477,6 +503,8 @@ export function apply(ctx) {
       } catch (error) {
         ctx.logger?.warn?.(`[dsh-magpie] uninstall-engine failed: ${String(error?.message ?? error)}`)
         return sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
+      } finally {
+        maintenance = false
       }
     },
   })
@@ -507,7 +535,8 @@ export function apply(ctx) {
     handler: async (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
       if (!admit(req, res)) return
-      if (engine.isInstalling()) return sendJson(res, 503, { ok: false, error: 'Magpie engine is being reinstalled, please retry shortly' })
+      if (maintenance) return sendJson(res, 503, { ok: false, code: 'maintenance', error: 'maintenance in progress, please retry shortly' })
+      if (engine.isInstalling()) return sendJson(res, 503, { ok: false, code: 'reinstalling', error: 'Magpie engine is being reinstalled, please retry shortly' })
       if (engine.status().state !== 'ready') {
         try { await engine.start() } catch (error) {
           return sendJson(res, 503, { ok: false, error: String(error?.message ?? error) })
@@ -522,7 +551,8 @@ export function apply(ctx) {
     path: UI_MOUNT,
     handler: async (req, res) => {
       if (!admit(req, res)) return
-      if (engine.isInstalling()) return sendJson(res, 503, { ok: false, error: 'Magpie engine is being reinstalled, please retry shortly' })
+      if (maintenance) return sendJson(res, 503, { ok: false, code: 'maintenance', error: 'maintenance in progress, please retry shortly' })
+      if (engine.isInstalling()) return sendJson(res, 503, { ok: false, code: 'reinstalling', error: 'Magpie engine is being reinstalled, please retry shortly' })
       const epoch = operationEpoch
       const url = new URL(req.url || '/', 'http://localhost')
       const upstreamPath = url.pathname.slice(UI_MOUNT.length) || '/'
@@ -563,6 +593,7 @@ export function apply(ctx) {
       handler: async (req, res) => {
         if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' })
         if (!admit(req, res)) return
+        if (maintenance) return sendJson(res, 503, { ok: false, code: 'maintenance', error: 'maintenance in progress, please retry shortly' })
         try {
           if (action === 'start') {
             const before = engine.status().state
@@ -578,15 +609,25 @@ export function apply(ctx) {
             const s = await engine.stop()
             sendJson(res, 200, { ok: true, state: s.state })
           } else {
-            const epoch = bumpEpoch()
-            await engine.stop()
-            if (epochChanged(epoch)) throw new Error('engine changed during reset; retry')
-            const { rm } = await import('node:fs/promises')
-            await rm(join(DATA_DIR, 'magpie'), { recursive: true, force: true })
-            if (epochChanged(epoch)) throw new Error('engine changed during reset; retry')
-            const s = await engine.start()
-            bumpEpoch()
-            sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/` })
+            if (maintenance) return sendJson(res, 503, { ok: false, code: 'maintenance', error: 'maintenance in progress, please retry shortly' })
+            maintenance = true
+            try {
+              bumpEpoch()
+              engine.cancelInstall()
+              await engine.waitForInstallSettled()
+              await engine.stop()
+              const { rm } = await import('node:fs/promises')
+              // 删除 home 前后各 bump 一次：期间到达的 GUI 请求捕获到的 epoch
+              // 会因此失效并重试，不会在 home 被删时使用/拉起子进程。
+              bumpEpoch()
+              await rm(join(DATA_DIR, 'magpie'), { recursive: true, force: true })
+              bumpEpoch()
+              const s = await engine.start()
+              bumpEpoch()
+              sendJson(res, 200, { ok: true, state: s.state, guiUrl: `${UI_MOUNT}/` })
+            } finally {
+              maintenance = false
+            }
           }
         } catch (error) {
           sendJson(res, 500, { ok: false, error: String(error?.message ?? error) })
@@ -622,6 +663,9 @@ export function apply(ctx) {
     for (const disposer of disposers) disposer()
     if (!removeStarted && !purgeTimer) disposeUninstallEvents()
     invalidateDuplicateCache()
+    // 等待在途设置写入排空后再关闭引擎：避免在途 config POST 在卸载清理
+    // 删除 SETTINGS_FILE 之后又把镜像配置写回，留下残留。
+    await saveQueue
     await engine.close()
   }
 }

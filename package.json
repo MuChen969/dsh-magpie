@@ -2,7 +2,7 @@
   "name": "dsh-magpie",
   "version": "1.1.0",
   "type": "module",
-  "description": "Embed the official Magpie Web GUI in DeepSeek Harness, with manual SHA256-verified install, permanent GitHub mirror config, in-DSH duplicate detection and gateway model registration; bundle removal follows DSH's official plugin lifecycle",
+  "description": "Embed the official Magpie Web GUI in DeepSeek Harness, with manual SHA256-verified install, permanent GitHub mirror config and in-DSH duplicate detection; models are managed by Magpie's official integration; bundle removal follows DSH's official plugin lifecycle",
   "author": "MuChen969",
   "license": "MIT",
   "homepage": "https://github.com/MuChen969/dsh-magpie#readme",

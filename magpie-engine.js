@@ -73,7 +73,7 @@ async function assertMirrorHostPublic(mirrorUrl) {
   return { ok: true }
 }
 
-function isPrivateAddress(address) {
+export function isPrivateAddress(address) {
   const value = String(address ?? '')
   if (value.includes(':')) {
     const lower = value.toLowerCase()
@@ -119,6 +119,21 @@ function assetName() {
 
 function engineError(message) {
   return new Error(`[magpie-engine] ${message}`)
+}
+
+export function parseSha256Sums(text, name) {
+  const lines = String(text ?? '').split(/\r?\n/)
+  for (const raw of lines) {
+    const line = raw.trim()
+    if (!line) continue
+    const match = line.match(/^([0-9a-fA-F]{64})\s+(?:\*\s*)?(.+)$/)
+    if (!match) continue
+    const [, hash, file] = match
+    const parts = file.trim().split(/\s+/)
+    const fileName = parts[parts.length - 1]
+    if (fileName === name) return hash.toLowerCase()
+  }
+  return null
 }
 
 async function freePort() {
@@ -205,7 +220,7 @@ async function downloadToFile(url, dest, mirror, { connectTimeout = 30000, idleT
   }
 }
 
-async function ensureOfficialBinary(binDir, mirror, logger, onProgress) {
+async function ensureOfficialBinary(binDir, mirror, logger, onProgress, isCurrent = () => true) {
   const name = assetName()
   const dest = path.join(binDir, name)
 
@@ -239,8 +254,7 @@ async function ensureOfficialBinary(binDir, mirror, logger, onProgress) {
       throw engineError(`official SHA256SUMS unavailable via API (${String(apiError?.message ?? apiError)}) and github.com (${String(fallbackError?.message ?? fallbackError)})`)
     }
   }
-  const expected = sums.split('\n').map((line) => line.trim())
-    .find((line) => line.endsWith(`  ${name}`))?.split(/\s+/)[0]
+  const expected = parseSha256Sums(sums, name)
   if (!expected) throw engineError(`no SHA-256 entry for ${name} in official SHA256SUMS`)
 
   if (existsSync(dest)) {
@@ -263,6 +277,9 @@ async function ensureOfficialBinary(binDir, mirror, logger, onProgress) {
     if (actual !== expected) {
       throw engineError(`official SHA-256 mismatch for ${name}: got ${actual}, expected ${expected}`)
     }
+    // 校验通过后、落盘前再确认这次安装仍然有效，避免被取消/取代的安装
+    // 在卸载或重置删除目录后又把二进制写回。
+    if (!isCurrent()) throw engineError('installation superseded')
     await fsp.rename(tmp, dest)
     const installed = await sha256File(dest)
     if (installed !== expected) {
@@ -461,10 +478,20 @@ const STRIPPED_UPSTREAM_HEADERS = new Set([
   'content-security-policy', 'x-frame-options',
 ])
 
-function proxiedCsp() {
-  return `default-src 'self' 'unsafe-inline' data: blob: https: http:; `
+export function proxiedCsp() {
+  // 仅放行同源、https 与本机回环的明文 http；任意外部 http 一律拒绝，
+  // 避免不可信的第三方 GUI 加载明文外部资源。
+  return `default-src 'self' 'unsafe-inline' data: blob: https: http://127.0.0.1:* http://localhost:* http://[::1]:*; `
     + `object-src 'none'; base-uri 'self'; `
     + `frame-ancestors *; form-action 'self'`
+}
+
+// 将上游 HTML 中以单斜杠开头的资源路径改写到挂载点下，
+// 避免它们落到 DSH 的同源路由上。仅处理 src/href/action/poster 属性。
+export function rewriteUpstreamHtmlPaths(html, mount) {
+  return String(html ?? '')
+    .replace(/\b(src|href|action|poster)=(")(\/(?!\/))/gi, `$1=$2${mount}$3`)
+    .replace(/\b(src|href|action|poster)=(')(\/(?!\/))/gi, `$1=$2${mount}$3`)
 }
 
 export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
@@ -486,6 +513,21 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
   let closing = null
   let closed = false
   let installState = { installing: false, progress: null, lastResult: null, error: null }
+  let installGeneration = 0
+  let activeInstall = null
+
+  // 取消当前及任何在途安装：递增代次，install 的每个关键 await 后都会校验，
+  // 代次不匹配即中止且不会写回二进制或重启引擎。
+  function cancelInstall() {
+    installGeneration++
+  }
+
+  // 等待在途安装结算（无论成功或失败），供卸载/关闭路径串行化。
+  async function waitForInstallSettled() {
+    if (activeInstall) {
+      try { await activeInstall } catch { }
+    }
+  }
 
   const status = () => {
     const file = binary || managedBinaryInfo(dataDir).file
@@ -546,33 +588,46 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     assertOpen()
     const useMirror = mirror == null ? (getMirror?.() || DEFAULT_MIRROR) : mirror
     if (installState.installing) throw engineError('installation already in progress')
+    const generation = ++installGeneration
+    const isCurrent = () => generation === installGeneration && !closed
     installState = { installing: true, progress: null, lastResult: null, error: null }
 
     const resumeAfter = state === 'ready'
-    try {
-      if (resumeAfter) await stop()
-    } catch (error) {
-      logger?.warn?.(`[magpie-engine] stop-before-install failed: ${String(error?.message ?? error)}`)
-    }
-
-    try {
-      const result = await ensureOfficialBinary(binDir, useMirror, logger, (p) => {
-        installState.progress = p
-      })
-      binary = result.binary
-      installState = { installing: false, progress: null, lastResult: result, error: null }
-      if (resumeAfter) {
-        try { await start() } catch (error) {
-          logger?.warn?.(`[magpie-engine] restart-after-install failed: ${String(error?.message ?? error)}`)
+    const task = (async () => {
+      try {
+        if (resumeAfter) {
+          try { await stop() } catch (error) {
+            logger?.warn?.(`[magpie-engine] stop-before-install failed: ${String(error?.message ?? error)}`)
+          }
         }
+        if (!isCurrent()) throw engineError('installation superseded')
+
+        const result = await ensureOfficialBinary(binDir, useMirror, logger, (p) => {
+          installState.progress = p
+        }, isCurrent)
+        if (!isCurrent()) throw engineError('installation superseded')
+
+        binary = result.binary
+        installState = { installing: false, progress: null, lastResult: result, error: null }
+        if (resumeAfter) {
+          try { await start() } catch (error) {
+            logger?.warn?.(`[magpie-engine] restart-after-install failed: ${String(error?.message ?? error)}`)
+          }
+        }
+        return { ok: true, ...result }
+      } catch (error) {
+        installState = { installing: false, progress: null, lastResult: null, error: String(error?.message ?? error) }
+        if (resumeAfter && isCurrent()) {
+          try { await start() } catch { }
+        }
+        throw error
       }
-      return { ok: true, ...result }
-    } catch (error) {
-      installState = { installing: false, progress: null, lastResult: null, error: String(error?.message ?? error) }
-      if (resumeAfter) {
-        try { await start() } catch { }
-      }
-      throw error
+    })()
+    activeInstall = task
+    try {
+      return await task
+    } finally {
+      if (activeInstall === task) activeInstall = null
     }
   }
 
@@ -759,6 +814,11 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
   async function start() {
     assertOpen()
     if (installState.installing) throw engineError('installation in progress; engine start deferred')
+    // 等待任何在途 stop 结算后再判断状态：stop 在 await stopChild() 期间 state
+    // 仍是 'ready'，直接早退会让调用方拿到假 ready 而引擎随后被停掉。
+    if (closing) {
+      try { await closing } catch { }
+    }
     if (state === 'ready') return status()
     if (!starting) {
       starting = (async () => {
@@ -806,6 +866,8 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
 
   async function close() {
     closed = true
+    cancelInstall()
+    await waitForInstallSettled()
     try { await stop() } catch { }
   }
 
@@ -867,8 +929,7 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
     const isHtml = /\btext\/html\b/i.test(contentType) && !['HEAD'].includes(req.method)
     if (isHtml && upstream.ok) {
       let html = await upstream.text()
-      html = html.replace(/\b(src|href|action|poster)=(\")(\/(?!\/))/gi, `$1=$2${UI_MOUNT}$3`)
-        .replace(/\b(src|href|action|poster)=(')(\/(?!\/))/gi, `$1=$2${UI_MOUNT}$3`)
+      html = rewriteUpstreamHtmlPaths(html, UI_MOUNT)
       const injection = `<base href="${UI_MOUNT}/"><script>${browserBridge(UI_MOUNT)}</script>`
       html = /<head\b[^>]*>/i.test(html)
         ? html.replace(/<head\b[^>]*>/i, (m) => m + injection)
@@ -893,6 +954,7 @@ export function createMagpieEngine({ dataDir, logger, getMirror } = {}) {
 
   return {
     start, stop, close, status, proxy, install, isInstalling,
+    cancelInstall, waitForInstallSettled,
     get webUrl() { return webURL },
     get gatewayUrl() { return gatewayURL },
     get binDir() { return binDir },
