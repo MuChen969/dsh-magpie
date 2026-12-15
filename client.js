@@ -55,7 +55,7 @@ window.__ModuleLoader__.load({
       'panel.starting': '正在启动官方 Magpie 界面。',
       'panel.startFailed': '无法启动 Magpie 界面，请查看上方错误信息或在插件页检查引擎状态。',
       'panel.needInstallTitle': 'Magpie 引擎尚未安装',
-      'panel.needInstallDesc': '请点击下方按钮前往插件详情页安装引擎。',
+      'panel.needInstallDesc': '请点击下方按钮前往「插件设置」页安装引擎。',
       'panel.needInstallAction': '安装引擎',
 
       'status.failed': '状态获取失败',
@@ -128,7 +128,7 @@ window.__ModuleLoader__.load({
       'panel.starting': 'Starting the official Magpie interface.',
       'panel.startFailed': 'The Magpie interface could not start. See the error above or check the engine status on the bundle page.',
       'panel.needInstallTitle': 'The Magpie engine is not installed',
-      'panel.needInstallDesc': 'Open the bundle details page to install the engine.',
+      'panel.needInstallDesc': 'Use the button below to open the Bundle settings page and install the engine.',
       'panel.needInstallAction': 'Install engine',
 
       'status.failed': 'Status unavailable',
