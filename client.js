@@ -4,6 +4,38 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    // Reuse the official DSH UI primitives (token-styled Button, product icon
+    // set) so toolbar controls match the host look; fall back to plain
+    // buttons when the host module is unavailable.
+    const UI = (() => {
+      try {
+        const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
+        const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
+        const settingsIcon = Button ? primitives.IconSettingsOutlineRegular : null
+        const backIcon = Button ? primitives.IconChevronLeftOutlineRegular : null
+        return { Button, settingsIcon, backIcon }
+      } catch {
+        return { Button: null, settingsIcon: null, backIcon: null }
+      }
+    })()
+
+    function GearGlyph({ size = 16 } = {}) {
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': true, style: { display: 'block' },
+      }, h('path', { d: 'M6.2 2.3a4.4 4.4 0 0 1 3.6 0l.7.3.5-.6a1.1 1.1 0 0 1 1.6.1l.4.6a1.1 1.1 0 0 1-.1 1.6l-.5.5.3.7a4.4 4.4 0 0 1 0 3.6l-.3.7.6.5a1.1 1.1 0 0 1-.1 1.6l-.6.4a1.1 1.1 0 0 1-1.6-.1l-.5-.5-.7.3a4.4 4.4 0 0 1-3.6 0l-.7-.3-.5.6a1.1 1.1 0 0 1-1.6-.1l-.4-.6a1.1 1.1 0 0 1 .1-1.6l.6-.5-.3-.7a4.4 4.4 0 0 1 0-3.6l.3-.7-.6-.5a1.1 1.1 0 0 1 .1-1.6l.6-.4a1.1 1.1 0 0 1 1.6.1l.5.5Z' }),
+        h('circle', { cx: 8, cy: 8, r: 1.8 }),
+      )
+    }
+    function BackGlyph({ size = 16 } = {}) {
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': true, style: { display: 'block' },
+      }, h('path', { d: 'M9.5 3.5 4.5 8l5 4.5' }))
+    }
+
 
     const LOCALE_NS = 'dsh-magpie'
 
@@ -18,7 +50,8 @@ window.__ModuleLoader__.load({
       'error.shuttingDown': '插件正在关闭',
       'error.reinstalling': '引擎正在重新安装，请稍后重试',
       'panel.title': '模型工作台',
-      'panel.details': '插件详情',
+      'panel.settings': '引擎设置',
+      'panel.back': '返回工作台',
       'panel.checking': '正在检查安装状态。',
       'panel.starting': '正在启动官方 Magpie 界面。',
       'panel.startFailed': '无法启动 Magpie 界面，请查看上方错误信息或在插件页检查引擎状态。',
@@ -91,7 +124,8 @@ window.__ModuleLoader__.load({
       'error.shuttingDown': 'Plugin is shutting down',
       'error.reinstalling': 'Magpie engine is being reinstalled, please retry shortly',
       'panel.title': 'Model workbench',
-      'panel.details': 'Bundle details',
+      'panel.settings': 'Engine settings',
+      'panel.back': 'Back to workbench',
       'panel.checking': 'Checking installation status.',
       'panel.starting': 'Starting the official Magpie interface.',
       'panel.startFailed': 'The Magpie interface could not start. See the error above or check the engine status on the bundle page.',
@@ -346,6 +380,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState(null)
       const [navHint, setNavHint] = React.useState(null)
       const [state, setState] = React.useState('checking')
+      const [view, setView] = React.useState('workbench')
       const frameRef = React.useRef(null)
       const detachRef = React.useRef(null)
 
@@ -392,16 +427,37 @@ window.__ModuleLoader__.load({
         return () => { alive = false }
       }, [])
 
+      const inSettings = view === 'settings'
+      const toolbarButton = inSettings
+        ? { key: 'back', label: t('panel.back'), onClick: () => setView('workbench') }
+        : { key: 'settings', label: t('panel.settings'), onClick: () => setView('settings') }
       return h(
         'div',
         { className: 'dsh-magpie-workbench' },
         h(Styles),
         h('div', { className: 'dsh-magpie-toolbar' },
-          h('button', {
-            className: btnClass('ghost', 'sm'),
-            onClick: openInstallPage,
-          }, t('panel.details')),
+          UI.Button
+            ? h(UI.Button, {
+                variant: 'toolbar',
+                size: 'sm',
+                icon: inSettings
+                  ? (UI.backIcon ? h(UI.backIcon, { size: 16 }) : h(BackGlyph, { size: 16 }))
+                  : (UI.settingsIcon ? h(UI.settingsIcon, { size: 16 }) : h(GearGlyph, { size: 16 })),
+                onClick: toolbarButton.onClick,
+                'aria-label': toolbarButton.label,
+              }, toolbarButton.label)
+            : h('button', {
+                className: btnClass('ghost', 'sm'),
+                onClick: toolbarButton.onClick,
+              }, inSettings
+                ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                    h(BackGlyph, { size: 14 }), t('panel.back'))
+                : h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                    h(GearGlyph, { size: 14 }), t('panel.settings'))),
         ),
+        inSettings
+          ? h('div', { className: 'dsh-magpie-view' }, h(InstallCard))
+          : null,
         error ? h('div', { className: 'dsh-magpie-notice dsh-magpie-notice--banner', 'data-tone': 'error', role: 'alert' }, error) : null,
         navHint
           ? h('div', {
@@ -412,6 +468,9 @@ window.__ModuleLoader__.load({
           : null,
         url
           ? h('iframe', {
+              // Keep the iframe mounted while the settings view is open so the
+              // embedded engine UI state is not reloaded when toggling views.
+              style: { flex: 1, width: '100%', border: 0, background: 'var(--dsw-alias-bg-base)', display: inSettings ? 'none' : undefined },
               ref: (node) => {
                 if (detachRef.current) detachRef.current()
                 detachRef.current = null
@@ -426,7 +485,6 @@ window.__ModuleLoader__.load({
               src: url,
               title: t('panel.title'),
               sandbox: 'allow-same-origin allow-scripts allow-forms allow-modals allow-downloads',
-              style: { flex: 1, width: '100%', border: 0, background: 'var(--dsw-alias-bg-base)' },
               allow: 'clipboard-read; clipboard-write; fullscreen',
             })
           : state === 'need-install'
@@ -532,6 +590,8 @@ window.__ModuleLoader__.load({
 .dsh-magpie-workbench{display:flex;flex-direction:column;height:100%;width:100%;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
 /* 面板工具栏：位于 iframe 上方，右对齐；复用官方 token 与细分隔线 */
 .dsh-magpie-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none;min-height:36px;padding:4px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
+/* 设置视图：在工作台内展开安装/配置卡片；跟随宿主背景与滚动 */
+.dsh-magpie-view{flex:1;min-height:0;overflow-y:auto;padding:16px 20px;background:var(--dsw-alias-bg-base)}
 .dsh-magpie-section{display:flex;flex-direction:column;gap:14px;color:var(--dsw-alias-label-primary)}
 .dsh-magpie-section__title{font-size:14px;font-weight:500;line-height:20px;color:var(--dsw-alias-label-primary)}
 .dsh-magpie-section__desc{font-size:13px;line-height:18px;color:var(--dsw-alias-label-secondary)}
