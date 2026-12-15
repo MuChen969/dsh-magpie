@@ -4,17 +4,16 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
-    // Reuse the official DSH UI primitives (token-styled Button, product icon
-    // set) so toolbar controls match the host look; fall back to plain
-    // buttons when the host module is unavailable.
+    // Reuse the official DSH UI primitives (token-styled Button) so toolbar
+    // controls match the host look; fall back to plain buttons when the host
+    // module is unavailable.
     const UI = (() => {
       try {
         const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
         const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
-        const backIcon = Button ? primitives.IconChevronLeftOutlineRegular : null
-        return { Button, backIcon }
+        return { Button }
       } catch {
-        return { Button: null, backIcon: null }
+        return { Button: null }
       }
     })()
 
@@ -31,14 +30,6 @@ window.__ModuleLoader__.load({
         },
       })
     }
-    function BackGlyph({ size = 16 } = {}) {
-      return h('svg', {
-        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
-        stroke: 'currentColor', strokeWidth: 1, strokeLinecap: 'round', strokeLinejoin: 'round',
-        'aria-hidden': true, style: { display: 'block' },
-      }, h('path', { d: 'M9.5 3.5 4.5 8l5 4.5' }))
-    }
-
 
     const LOCALE_NS = 'dsh-magpie'
 
@@ -57,8 +48,8 @@ window.__ModuleLoader__.load({
       'error.shuttingDown': '插件正在关闭',
       'error.reinstalling': '引擎正在重新安装，请稍后重试',
       'panel.title': '模型工作台',
-      'panel.settings': '引擎设置',
-      'panel.back': '返回工作台',
+      'panel.settings': '插件设置',
+      'panel.back': '引擎设置',
       'panel.checking': '正在检查安装状态。',
       'panel.starting': '正在启动官方 Magpie 界面。',
       'panel.startFailed': '无法启动 Magpie 界面，请查看上方错误信息或在插件页检查引擎状态。',
@@ -131,8 +122,8 @@ window.__ModuleLoader__.load({
       'error.shuttingDown': 'Plugin is shutting down',
       'error.reinstalling': 'Magpie engine is being reinstalled, please retry shortly',
       'panel.title': 'Model workbench',
-      'panel.settings': 'Engine settings',
-      'panel.back': 'Back to workbench',
+      'panel.settings': 'Bundle settings',
+      'panel.back': 'Engine settings',
       'panel.checking': 'Checking installation status.',
       'panel.starting': 'Starting the official Magpie interface.',
       'panel.startFailed': 'The Magpie interface could not start. See the error above or check the engine status on the bundle page.',
@@ -436,8 +427,8 @@ window.__ModuleLoader__.load({
 
       const inSettings = view === 'settings'
       const toolbarButton = inSettings
-        ? { key: 'back', label: t('panel.back'), onClick: () => setView('workbench') }
-        : { key: 'settings', label: t('panel.settings'), onClick: () => setView('settings') }
+        ? { label: t('panel.back'), onClick: () => setView('workbench') }
+        : { label: t('panel.settings'), onClick: () => setView('settings') }
       return h(
         'div',
         { className: 'dsh-magpie-workbench' },
@@ -447,20 +438,15 @@ window.__ModuleLoader__.load({
             ? h(UI.Button, {
                 variant: 'toolbar',
                 size: 'sm',
-                icon: inSettings
-                  ? (UI.backIcon ? h(UI.backIcon, { size: 16 }) : h(BackGlyph, { size: 16 }))
-                  : h(GearGlyph, { size: 16 }),
+                icon: h(GearGlyph, { size: 16 }),
                 onClick: toolbarButton.onClick,
                 'aria-label': toolbarButton.label,
               }, toolbarButton.label)
             : h('button', {
                 className: btnClass('ghost', 'sm'),
                 onClick: toolbarButton.onClick,
-              }, inSettings
-                ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-                    h(BackGlyph, { size: 14 }), t('panel.back'))
-                : h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-                    h(GearGlyph, { size: 14 }), t('panel.settings'))),
+              }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                h(GearGlyph, { size: 14 }), toolbarButton.label)),
         ),
         inSettings
           ? h('div', { className: 'dsh-magpie-view' }, h(InstallCard))
