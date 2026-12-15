@@ -589,7 +589,11 @@ window.__ModuleLoader__.load({
 .dsh-magpie-notice.dsh-magpie-notice--banner{border-radius:0;border-width:0 0 .5px}
 
 /* ---- Section / 布局 ---- */
-.dsh-magpie-workbench{display:flex;flex-direction:column;height:100%;width:100%;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary)}
+.dsh-magpie-workbench{display:flex;flex-direction:column;height:100%;width:100%;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);animation:dsh-magpie-panel-in .2s cubic-bezier(.22,.61,.36,1) both}
+/* 面板切换（工作台 ↔ 插件设置）是宿主卸载/挂载独立 main 面板，用柔和的
+   淡入+轻微上移承接挂载瞬间，避免 iframe 重新出现时的生硬撕裂感。 */
+@keyframes dsh-magpie-panel-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.dsh-magpie-workbench{animation:none}}
 /* 面板工具栏：位于 iframe 上方，右对齐；复用官方 token 与细分隔线 */
 .dsh-magpie-toolbar{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex:none;min-height:36px;padding:4px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
 /* 设置视图：在工作台内展开安装/配置卡片；跟随宿主背景与滚动 */
