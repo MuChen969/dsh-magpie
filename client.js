@@ -377,14 +377,6 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function SettingsIcon(props) {
-      const raw = props && props.size
-      const size = typeof raw === 'number' && raw > 0 ? raw : 18
-      return h('span', {
-        style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: size, height: size, lineHeight: 0 },
-      }, h(GearGlyph, { size }))
-    }
-
     function WorkbenchPanel() {
       const [url, setUrl] = React.useState(null)
       const [error, setError] = React.useState(null)
@@ -1062,14 +1054,9 @@ window.__ModuleLoader__.load({
             WorkbenchPanel,
           ),
         )
-        // Second, independent panel: engine settings. Registered beside the
-        // workbench with its own sidebar entry and main cell.
-        ctx.slots.inject('sidebar.panellist', () =>
-          ctx.slots.register(
-            { name: 'sidebar.panellist', id: SETTINGS_PANEL_ID, order: 9, label: () => t('panel.settings') },
-            SettingsIcon,
-          ),
-        )
+        // Engine settings is an independent main panel but has no sidebar
+        // entry; it is reached only via the workbench toolbar gear, which
+        // calls layout.selectPanel(SETTINGS_PANEL_ID).
         ctx.slots.inject('main', () =>
           ctx.slots.register(
             { name: 'main', key: SETTINGS_PANEL_ID },
