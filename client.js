@@ -11,22 +11,25 @@ window.__ModuleLoader__.load({
       try {
         const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
         const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
-        const settingsIcon = Button ? primitives.IconSettingsOutlineRegular : null
         const backIcon = Button ? primitives.IconChevronLeftOutlineRegular : null
-        return { Button, settingsIcon, backIcon }
+        return { Button, backIcon }
       } catch {
-        return { Button: null, settingsIcon: null, backIcon: null }
+        return { Button: null, backIcon: null }
       }
     })()
 
     function GearGlyph({ size = 16 } = {}) {
-      return h('svg', {
-        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
-        stroke: 'currentColor', strokeWidth: 1, strokeLinecap: 'round', strokeLinejoin: 'round',
-        'aria-hidden': true, style: { display: 'block' },
-      }, h('path', { d: 'M6.2 2.3a4.4 4.4 0 0 1 3.6 0l.7.3.5-.6a1.1 1.1 0 0 1 1.6.1l.4.6a1.1 1.1 0 0 1-.1 1.6l-.5.5.3.7a4.4 4.4 0 0 1 0 3.6l-.3.7.6.5a1.1 1.1 0 0 1-.1 1.6l-.6.4a1.1 1.1 0 0 1-1.6-.1l-.5-.5-.7.3a4.4 4.4 0 0 1-3.6 0l-.7-.3-.5.6a1.1 1.1 0 0 1-1.6-.1l-.4-.6a1.1 1.1 0 0 1 .1-1.6l.6-.5-.3-.7a4.4 4.4 0 0 1 0-3.6l.3-.7-.6-.5a1.1 1.1 0 0 1 .1-1.6l.6-.4a1.1 1.1 0 0 1 1.6.1l.5.5Z' }),
-        h('circle', { cx: 8, cy: 8, r: 1.8 }),
-      )
+      return h('span', {
+        'aria-hidden': true,
+        style: {
+          display: 'inline-block', flex: 'none', width: size, height: size,
+          backgroundColor: 'currentColor',
+          WebkitMaskImage: GEAR_MASK, maskImage: GEAR_MASK,
+          WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
+          WebkitMaskPosition: 'center', maskPosition: 'center',
+          WebkitMaskSize: 'contain', maskSize: 'contain',
+        },
+      })
     }
     function BackGlyph({ size = 16 } = {}) {
       return h('svg', {
@@ -38,6 +41,10 @@ window.__ModuleLoader__.load({
 
 
     const LOCALE_NS = 'dsh-magpie'
+
+    // User-provided gear icon, extracted to a transparent mask. Rendered with
+    // currentColor so it follows the host theme in both light and dark modes.
+    const GEAR_MASK = 'url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABcAAAAXCAYAAADgKtSgAAABfklEQVR42rWVv0oDQRDGf3eJQiwFCxtBIQQhaCXBXlMKeQYxWOQFLAVFH0DBmMLe2kYDvoKNhZIUQbAwBBsRCzVjMyfDsuclF2/h2N1v/uzOtzczgYiQ1ciPqFcHZs3+BbhItBKRpK8i/lFJsg1GoOULyAF7BjsCvpMi9wn3gVVdF9TxKXBsdBaVqmvgQ7E7tY2lZdcT/ltM2O8e3XocLaGGClAFhrruAE+eCBeAorG90XXu19ac1NLTazE33RSRhs4+eU3tmxFmhbcqLHsMW074LY/OisraPuclFQ4coy3FeyJyoLMobvVeFS/6nNvbFw3WVayg+4Luu0Zn2b21iBA6jxSmzPRhUoZGtPRT0jL4i5b2hA9aVtlVhNkM7QAbwBJw7wS4A1wCJeARaHtIiP75XgTYJMoDn54kegCex0iiKa1H2aa/W7jOgHmncFWBE6Bh9JrAjN7WFq5z6yxNyQ2BQ6VwetJmsR7TLNb+o1kAbANz47a5IMsGHZLh+AEzEjszsFc9ewAAAABJRU5ErkJggg==")'
 
     const zh = {
       'error.statusFailed': '状态获取失败',
@@ -442,7 +449,7 @@ window.__ModuleLoader__.load({
                 size: 'sm',
                 icon: inSettings
                   ? (UI.backIcon ? h(UI.backIcon, { size: 16 }) : h(BackGlyph, { size: 16 }))
-                  : (UI.settingsIcon ? h(UI.settingsIcon, { size: 16 }) : h(GearGlyph, { size: 16 })),
+                  : h(GearGlyph, { size: 16 }),
                 onClick: toolbarButton.onClick,
                 'aria-label': toolbarButton.label,
               }, toolbarButton.label)
