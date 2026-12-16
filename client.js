@@ -11,9 +11,10 @@ window.__ModuleLoader__.load({
       try {
         const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
         const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
-        return { Button }
+        const Tag = primitives && typeof primitives.Tag === 'function' ? primitives.Tag : null
+        return { Button, Tag }
       } catch {
-        return { Button: null }
+        return { Button: null, Tag: null }
       }
     })()
 
@@ -67,13 +68,20 @@ window.__ModuleLoader__.load({
 
       'card.title': 'Magpie 引擎安装与配置',
       'card.notInstalled': '尚未安装内置 Magpie，请点击下方「安装引擎」按钮，程序将经过 SHA-256 校验。',
+      'card.notInstalledShort': '尚未安装 Magpie 引擎',
       'card.installed': 'Magpie 引擎已安装',
+      'card.statusTitle': '引擎状态',
       'card.running': '运行中',
       'card.idle': '已就绪',
+      'card.actionsTitle': '引擎操作',
+      'card.installHint': '从官方 GitHub 下载并校验 Magpie 引擎。',
+      'card.toggleEngine': '运行控制',
+      'card.toggleEngineHint': '启动或停止内置的 Magpie 引擎。',
       'card.mirrorLabel': 'GitHub 镜像',
       'card.mirrorActive': '已生效',
       'card.mirrorPlaceholder': '默认使用官方 GitHub 地址。示例：https://gh-proxy.com/',
       'card.mirrorHint': '填写镜像地址前缀，保存后生效。',
+      'card.mirrorSaveHint': '保留官方地址请留空。',
       'card.save': '保存',
       'card.install': '安装引擎',
       'card.installing': '正在安装',
@@ -140,13 +148,20 @@ window.__ModuleLoader__.load({
 
       'card.title': 'Magpie engine installation and settings',
       'card.notInstalled': 'The built-in Magpie is not installed yet. Use Install engine below; the download is verified against SHA-256.',
+      'card.notInstalledShort': 'Magpie engine is not installed',
       'card.installed': 'Magpie engine installed',
+      'card.statusTitle': 'Engine status',
       'card.running': 'Running',
       'card.idle': 'Ready',
+      'card.actionsTitle': 'Engine actions',
+      'card.installHint': 'Download and verify the Magpie engine from official GitHub.',
+      'card.toggleEngine': 'Run control',
+      'card.toggleEngineHint': 'Start or stop the built-in Magpie engine.',
       'card.mirrorLabel': 'GitHub mirror',
       'card.mirrorActive': 'Active',
       'card.mirrorPlaceholder': 'Official GitHub is used by default. Example: https://gh-proxy.com/',
       'card.mirrorHint': 'Enter a mirror URL prefix; it takes effect once saved.',
+      'card.mirrorSaveHint': 'Leave empty to keep the official address.',
       'card.save': 'Save',
       'card.install': 'Install engine',
       'card.installing': 'Installing',
@@ -607,6 +622,37 @@ window.__ModuleLoader__.load({
 .dsh-magpie-divider{height:.5px;background:var(--dsw-alias-border-l2);margin:2px 0}
 .dsh-magpie-muted{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
 
+/* ---- 原生设置页布局：对齐官方 GeneralSection / settings-form / WebSearchCard ---- */
+/* 页面容器：居中、960px 上限、官方 page inset */
+.nset-page{--nset-inset:clamp(24px,4vw,48px);box-sizing:border-box;display:flex;flex-direction:column;align-items:center;width:100%;height:100%;padding:0 var(--nset-inset) 48px;overflow-y:auto;color:var(--dsw-alias-label-primary)}
+.nset-page>*{flex:none;width:100%;max-width:960px}
+/* 区块：官方 section 节奏 28px / 段间 32px */
+.nset-section{display:flex;flex-direction:column;gap:28px;width:100%;min-width:0;padding:8px 0}
+.nset-section+.nset-section{margin-top:32px}
+.nset-title{margin:0 0 -4px;font-size:18px;line-height:28px;font-weight:500;color:var(--dsw-alias-label-primary)}
+.nset-desc{margin:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary)}
+.nset-group{display:flex;flex-direction:column;gap:10px;min-width:0}
+.nset-group-title{margin:0;font-size:13px;line-height:22px;font-weight:500;color:var(--dsw-alias-label-primary)}
+/* 设置卡片：官方 settings-card 材质，radius-xl，内行 16px 节奏 + hairline 分隔 */
+.nset-card{min-width:0;padding:0 16px;border:.5px solid var(--dsw-alias-settings-card-stroke,var(--dsw-alias-border-l4));border-radius:var(--dsw-radius-xl,20px);background:var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2))}
+.nset-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:16px 0}
+.nset-row+.nset-row{border-top:.5px solid var(--dsw-alias-border-l2)}
+.nset-row--stack{display:flex;flex-direction:column;align-items:stretch;justify-content:flex-start;gap:12px}
+.nset-row-text{display:flex;flex-direction:column;gap:4px;flex:1;min-width:0}
+.nset-row-title{font-size:14px;line-height:22px;font-weight:400;color:var(--dsw-alias-label-primary)}
+.nset-row-desc{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+/* 字段：官方 settings-form fields 规范 */
+.nset-field{display:flex;flex-direction:column;gap:6px}
+.nset-head{display:flex;align-items:center;gap:8px}
+.nset-label{flex:1;min-width:0;font-size:13px;font-weight:500;line-height:1.5;color:var(--dsw-alias-label-primary)}
+.nset-input{box-sizing:border-box;width:100%;height:34px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-md,12px);background:var(--dsw-alias-bg-layer-3);font:inherit;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary);outline:none}
+.nset-input::placeholder{color:var(--dsw-alias-label-tertiary)}
+.nset-input:focus-visible{border-color:var(--dsw-alias-state-business-primary)}
+.nset-input:disabled{color:var(--dsw-alias-label-tertiary)}
+.nset-hint{margin:0;font-size:12px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
+@media(pointer:coarse){.nset-input{font-size:16px}}
+@media(max-width:767px){.nset-page{--nset-inset:20px}}
+
 /* ---- Spinner：对齐官方 Spinner primitive ---- */
 .dsh-magpie-spinner{display:inline-block;position:relative;flex:none;width:20px;height:20px;border-radius:50%;border:2px solid var(--dsw-alias-border-l2);animation:dsh-magpie-spin .8s linear infinite}
 .dsh-magpie-spinner::after{content:"";position:absolute;inset:-2px;border-radius:50%;background:conic-gradient(var(--dsw-alias-brand-primary) 72deg,transparent 0);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 0);mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 0)}
@@ -924,6 +970,9 @@ window.__ModuleLoader__.load({
 
       const btnContent = (key, text) => busy === key ? h('span', {}, h(Spinner, { small: true }), text) : text
       const dim = (key) => (busy && busy !== key ? { opacity: 0.4 } : undefined)
+      const statusTag = (tone, text) => UI.Tag
+        ? h(UI.Tag, { tone }, text)
+        : h('span', { className: 'dsh-magpie-tag', 'data-tone': tone }, text)
 
       const installed = Boolean(info?.installed)
       const installing = Boolean(info?.install?.installing)
@@ -931,77 +980,130 @@ window.__ModuleLoader__.load({
 
       return h(
         'div',
-        { className: 'dsh-magpie-section' },
+        { className: 'nset-page' },
         h(Styles),
-        h('div', { className: 'dsh-magpie-section__title' }, t('card.title')),
 
-        installed
-          ? h(InstalledStatus, { info })
-          : h('div', { className: 'dsh-magpie-section__desc' },
-              t('card.notInstalled')),
-
-        info?.detection?.hasDuplicate
-          ? h('div', { className: 'dsh-magpie-notice', 'data-tone': 'warning' },
-              h('div', {}, t('card.duplicateTitle')),
-              h('ul', { className: 'dsh-magpie-list' },
-                info.detection.duplicates.map((d, i) =>
-                  h('li', { key: i }, `${d.name}${d.detail ? ` — ${d.detail}` : ''}${d.path ? ` (${d.path})` : ''}`)
-                )
-              )
-            )
-          : null,
-
-        info?.install?.error
-          ? h('div', { className: 'dsh-magpie-notice', 'data-tone': 'error' }, t('card.lastInstallFailed', { error: info.install.error }))
-          : null,
-        installing
-          ? h(DownloadProgress, { progress })
-          : null,
-
-        h('div', { className: 'dsh-magpie-field' },
-          h('div', { className: 'dsh-magpie-row' },
-            h('span', { className: 'dsh-magpie-field__label' }, t('card.mirrorLabel')),
-            (info?.settings?.mirror)
-              ? h('span', { className: 'dsh-magpie-tag', 'data-tone': 'success' }, t('card.mirrorActive'))
-              : null,
-          ),
-          h('div', { className: 'dsh-magpie-row' },
-            h('input', {
-              type: 'text',
-              className: 'dsh-magpie-field__input',
-              style: { flex: '1 1 320px', minWidth: '220px', width: 'auto' },
-              value: mirror,
-              placeholder: t('card.mirrorPlaceholder'),
-              onChange: (e) => setMirror(e.target.value),
-              onKeyDown: (e) => { if (e.key === 'Enter' && !busy) void onSave() },
-            }),
-            h('button', {
-              className: btnClass('outline', 'md'),
-              style: dim('save'), disabled: Boolean(busy), onClick: onSave,
-            }, btnContent('save', t('card.save'))),
-          ),
-          h('div', { className: 'dsh-magpie-field__hint' }, t('card.mirrorHint')),
+        h('div', { className: 'nset-section' },
+          h('h2', { className: 'nset-title' }, t('card.title')),
         ),
 
-        h('div', { className: 'dsh-magpie-row' },
-          h('button', {
-            className: btnClass('primary', 'md'),
-            style: dim('install'), disabled: Boolean(busy) || installing || installed, onClick: onInstall,
-            title: installed ? t('card.installDisabled') : undefined,
-          }, btnContent('install', installing ? t('card.installing') : t('card.install'))),
-          h('button', {
-            className: btnClass('outline', 'md'),
-            style: dim('engine'), disabled: Boolean(busy) || !installed, onClick: onToggleEngine,
-          }, btnContent('engine', info?.engineState === 'ready' ? t('card.stop') : t('card.start'))),
-          h('button', {
-            className: btnClass('outline', 'md', 'danger'),
-            style: dim('uninstall-engine'), disabled: Boolean(busy) || !installed,
-            'aria-label': t('card.uninstall'), onClick: onUninstallEngine,
-            title: t('card.uninstallHint'),
-          }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-            h(TrashIcon, { size: 14 }),
-            btnContent('uninstall-engine', t('card.uninstall')),
-          )),
+        // 引擎状态分组
+        h('div', { className: 'nset-section' },
+          h('div', { className: 'nset-group' },
+            h('h3', { className: 'nset-group-title' }, t('card.statusTitle')),
+            h('div', { className: 'nset-card' },
+              h('div', { className: 'nset-row' },
+                h('div', { className: 'nset-row-text' },
+                  h('span', { className: 'nset-row-title' },
+                    installed ? t('card.installed') : t('card.notInstalledShort')),
+                  h('span', { className: 'nset-row-desc' },
+                    installed ? (info?.binaryName || 'magpie') : t('card.notInstalled')),
+                ),
+                installed
+                  ? statusTag('success', t('status.ready'))
+                  : statusTag('neutral', t('status.stopped')),
+              ),
+              info?.detection?.hasDuplicate
+                ? h('div', { className: 'nset-row nset-row--stack' },
+                    h('div', { className: 'dsh-magpie-notice', 'data-tone': 'warning' },
+                      h('div', {}, t('card.duplicateTitle')),
+                      h('ul', { className: 'dsh-magpie-list' },
+                        info.detection.duplicates.map((d, i) =>
+                          h('li', { key: i }, `${d.name}${d.detail ? ` — ${d.detail}` : ''}${d.path ? ` (${d.path})` : ''}`)
+                        )
+                      )
+                    )
+                  )
+                : null,
+              info?.install?.error
+                ? h('div', { className: 'nset-row nset-row--stack' },
+                    h('div', { className: 'dsh-magpie-notice', 'data-tone': 'error' }, t('card.lastInstallFailed', { error: info.install.error }))
+                  )
+                : null,
+              installing
+                ? h('div', { className: 'nset-row nset-row--stack' }, h(DownloadProgress, { progress }))
+                : null,
+            ),
+          ),
+        ),
+
+        // GitHub 镜像分组
+        h('div', { className: 'nset-section' },
+          h('div', { className: 'nset-group' },
+            h('h3', { className: 'nset-group-title' }, t('card.mirrorLabel')),
+            h('div', { className: 'nset-card' },
+              h('div', { className: 'nset-row nset-row--stack' },
+                h('div', { className: 'nset-head' },
+                  h('label', { className: 'nset-label' }, t('card.mirrorLabel')),
+                  (info?.settings?.mirror)
+                    ? statusTag('success', t('card.mirrorActive'))
+                    : null,
+                ),
+                h('input', {
+                  type: 'text',
+                  className: 'nset-input',
+                  value: mirror,
+                  placeholder: t('card.mirrorPlaceholder'),
+                  onChange: (e) => setMirror(e.target.value),
+                  onKeyDown: (e) => { if (e.key === 'Enter' && !busy) void onSave() },
+                }),
+                h('p', { className: 'nset-hint' }, t('card.mirrorHint')),
+              ),
+              h('div', { className: 'nset-row' },
+                h('div', { className: 'nset-row-text' },
+                  h('span', { className: 'nset-row-desc' }, t('card.mirrorSaveHint')),
+                ),
+                h('button', {
+                  className: btnClass('outline', 'md'),
+                  style: dim('save'), disabled: Boolean(busy), onClick: onSave,
+                }, btnContent('save', t('card.save'))),
+              ),
+            ),
+          ),
+        ),
+
+        // 引擎操作分组
+        h('div', { className: 'nset-section' },
+          h('div', { className: 'nset-group' },
+            h('h3', { className: 'nset-group-title' }, t('card.actionsTitle')),
+            h('div', { className: 'nset-card' },
+              h('div', { className: 'nset-row' },
+                h('div', { className: 'nset-row-text' },
+                  h('span', { className: 'nset-row-title' }, t('card.install')),
+                  h('span', { className: 'nset-row-desc' }, t('card.installHint')),
+                ),
+                h('button', {
+                  className: btnClass('primary', 'md'),
+                  style: dim('install'), disabled: Boolean(busy) || installing || installed, onClick: onInstall,
+                  title: installed ? t('card.installDisabled') : undefined,
+                }, btnContent('install', installing ? t('card.installing') : t('card.install'))),
+              ),
+              h('div', { className: 'nset-row' },
+                h('div', { className: 'nset-row-text' },
+                  h('span', { className: 'nset-row-title' }, t('card.toggleEngine')),
+                  h('span', { className: 'nset-row-desc' }, t('card.toggleEngineHint')),
+                ),
+                h('button', {
+                  className: btnClass('outline', 'md'),
+                  style: dim('engine'), disabled: Boolean(busy) || !installed, onClick: onToggleEngine,
+                }, btnContent('engine', info?.engineState === 'ready' ? t('card.stop') : t('card.start'))),
+              ),
+              h('div', { className: 'nset-row' },
+                h('div', { className: 'nset-row-text' },
+                  h('span', { className: 'nset-row-title' }, t('card.uninstall')),
+                  h('span', { className: 'nset-row-desc' }, t('card.uninstallHint')),
+                ),
+                h('button', {
+                  className: btnClass('outline', 'md', 'danger'),
+                  style: dim('uninstall-engine'), disabled: Boolean(busy) || !installed,
+                  'aria-label': t('card.uninstall'), onClick: onUninstallEngine,
+                }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                  h(TrashIcon, { size: 14 }),
+                  btnContent('uninstall-engine', t('card.uninstall')),
+                )),
+              ),
+            ),
+          ),
         ),
 
         toast
