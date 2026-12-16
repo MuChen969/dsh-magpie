@@ -12,15 +12,33 @@ window.__ModuleLoader__.load({
         const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
         const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
         const Tag = primitives && typeof primitives.Tag === 'function' ? primitives.Tag : null
-        return { Button, Tag }
+        const StateDot = primitives && typeof primitives.StateDot === 'function' ? primitives.StateDot : null
+        return { Button, Tag, StateDot }
       } catch {
-        return { Button: null, Tag: null }
+        return { Button: null, Tag: null, StateDot: null }
       }
     })()
 
     // The official DSH settings-outline glyph (6-tooth gear + center circle),
     // inlined from the ui-primitives icon source so the shape is identical to
     // the account-menu Settings icon regardless of how the theme sprite renders.
+    // Official Magpie logo from usemagpie.ai (currentColor-tinted, inlined as a
+    // data URI so the status card needs no network request).
+    const MAGPIE_LOGO = 'data:image/svg+xml;base64,PHN2ZyBmaWxsPSJjdXJyZW50Q29sb3IiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgdmlld0JveD0iMCAwIDQ0IDQ0Ij48cGF0aCBmaWxsLXJ1bGU9ImV2ZW5vZGQiIGQ9Ik0xLjUgNS41QzEuMyA1LjcgMS4yIDYuNSAxLjIgNi45QzEuMiA2LjkgMS4yIDcgMS4yIDcuMUMxLjEgNy40IDEuMyA4IDEuNCA4LjNDMS40IDguNCAxLjUgOC41IDEuNSA4LjdDMS41IDguOSAxLjcgOSAxLjggOS4zQzIuMiA5LjkgMi4yIDEwIDIuMyAxMC4xQzIuNCAxMC4yIDIuNSAxMC4zIDIuNiAxMC41QzIuOCAxMC44IDMgMTEuMSAzLjIgMTEuM0MzLjMgMTEuMyAzLjQgMTEuNiAzLjYgMTEuOEMzLjggMTIgNC4xIDEyLjQgNC4yIDEyLjVDNC43IDEzIDUuMiAxMy43IDUuNCAxMy45QzYgMTQuNSA2LjUgMTUuMSA2LjcgMTUuM0M2LjcgMTUuNCA2LjkgMTUuNSA2LjkgMTUuN0M3LjMgMTUuOSA3LjcgMTYuNSA3LjkgMTYuOEM3LjkgMTYuOCA4IDE2LjkgOCAxNi45QzguMSAxNi45IDguMiAxNy4yIDguMiAxNy4zQzguMiAxNy4zIDguMSAxNy4yIDguMSAxNy4xQzcuOSAxNi45IDcuOSAxNi45IDcuNiAxNi42QzcuNSAxNi41IDcuNCAxNi41IDcuNCAxNi4zQzcuMiAxNi4yIDYuNyAxNS43IDYuMyAxNS4yQzYuMSAxNS4xIDYgMTQuOSA2IDE0LjlDNS45IDE0LjggNS43IDE0LjcgNS43IDE0LjZDNS42IDE0LjUgNS40IDE0LjMgNS4zIDE0LjJDNS4xIDE0LjEgNC45IDEzLjggNC43IDEzLjVDNC41IDEzLjMgNC4yIDEzLjEgNC4xIDEyLjlDNC4xIDEyLjkgMy44IDEyLjcgMy44IDEyLjVDMy41IDEyLjMgMyAxMS44IDIuOCAxMS40QzEuOCAxMC41IDAuOSA5LjYgMC43IDkuNkMwLjYgOS43IDAuNiA5LjggMC41IDEwQzAuNSAxMC4xIDAuNiAxMC4yIDAuNSAxMC4zQzAuNSAxMC40IDAuNiAxMC41IDAuNiAxMC42QzAuNSAxMC43IDAuNSAxMC45IDAuNiAxMUMwLjUgMTEuMSAwLjYgMTEuNCAwLjYgMTEuNUMwLjkgMTIuOSAxLjMgMTMuOCAyLjggMTQuOUMyLjkgMTUuMSAzLjMgMTUuMyAzLjQgMTUuNEMzLjQgMTUuNSAzLjYgMTUuNiAzLjcgMTUuN0M0LjIgMTYgNi40IDE3LjggNyAxOC40QzcuNCAxOC44IDcuNCAxOC44IDcuNSAxOC45QzcuNiAxOSA3LjcgMTkgNy43IDE5LjFDNy43IDE5LjIgNy44IDE5LjIgNy45IDE5LjJDNy45IDE5LjMgOC4xIDE5LjQgOC4xIDE5LjVDOC4yIDE5LjYgOC4yIDE5LjcgOC4zIDE5LjdDOC4zIDE5LjcgOC4zIDE5LjcgOC4yIDE5LjdDOC4yIDE5LjYgOC4xIDE5LjYgOCAxOS42QzcuOSAxOS41IDcuOSAxOS40IDcuOCAxOS40QzcuNyAxOS4zIDcuNiAxOS4yIDcuNiAxOS4yQzcuNiAxOS4xIDcuNSAxOSA3LjMgMTguOUM3LjIgMTguOSA2LjkgMTguNiA2LjcgMTguNEM2LjEgMTcuOCA0LjUgMTYuNiAzLjUgMTZDMy40IDE1LjggMyAxNS42IDIuOSAxNS41QzIuNiAxNS4zIDEuNSAxNC42IDAuOSAxNC4zQzAuNyAxNC4xIDAuNiAxNC4xIDAuNiAxNC4yQzAuNSAxNC41IDAuOCAxNS45IDAuOSAxNi4xQzAuOSAxNi4yIDEgMTYuMiAwLjkgMTYuM0MxLjIgMTYuOCAxLjkgMTcuNiAyLjcgMTguM0MyLjggMTguNSA0IDE5LjIgNC43IDE5LjVDNi4yIDIwLjUgNi42IDIwLjcgNy40IDIxLjVDOC4yIDIyLjIgOC43IDIyLjcgOS4zIDIzLjZDOS41IDI0LjEgOS45IDI0LjQgMTAuMyAyNS4zQzEwLjQgMjUuNSAxMC41IDI1LjggMTAuNSAyNS44QzEwLjcgMjUuOCAxMC44IDI1LjcgMTEgMjUuNEMxMS42IDI1IDExLjkgMjQuNiAxMi4zIDI0LjNDMTIuOCAyNCAxMyAyMy44IDEzIDIzLjdDMTMuMSAyMy43IDEzLjEgMjMuOCAxMyAyNEMxMiAyNC44IDExIDI2IDEwLjIgMjYuOUMxMC4xIDI3LjEgOS45IDI3LjUgOS43IDI3LjdDOS41IDI3LjggOS40IDI4IDkuNCAyOEM5LjQgMjggOS4zIDI4LjMgOS4xIDI4LjVDOC42IDI5LjIgNy43IDMwLjggNy43IDMwLjlDNy43IDMxIDcuOCAzMSA4LjMgMzAuOEM5IDMwLjQgOS41IDMwLjIgMTAuNCAzMEMxMS43IDI5LjYgMTIuNSAyOS42IDExLjYgMzBDMTAuNSAzMC4yIDkuNyAzMC42IDkuMiAzMS4yQzguOCAzMS43IDguOCAzMS43IDkuMyAzMS43QzEwLjEgMzEuOCAxMC45IDMxLjkgMTEuNiAzMi4yQzEyLjggMzIuNyAxMy41IDMzLjEgMTUuNSAzNC44QzE2LjQgMzUuNSAxNy4zIDM2LjIgMTcuOCAzNi40QzE3LjkgMzYuNSAxOC4xIDM2LjcgMTguMiAzNi44QzE5LjEgMzcuMyAyMS4yIDM4LjEgMjIuMyAzOC4zQzIyLjQgMzguMyAyMi43IDM4LjMgMjIuOCAzOC4zQzIyLjggMzguNSAyMyAzOC41IDIzIDM4LjVDMjMuMSAzOC41IDIzLjIgMzguNSAyMy4zIDM4LjVDMjMuNiAzOC42IDI1LjkgMzguNiAyNi4xIDM4LjVDMjYuMiAzOC41IDI2LjMgMzguNSAyNi40IDM4LjVDMjYuNSAzOC41IDI2LjYgMzguNSAyNi43IDM4LjNDMjYuNyAzOC4zIDI3IDM4LjMgMjcuMSAzOC4zQzI4LjMgMzguMSAzMC4yIDM3LjMgMzEuNCAzNi43QzMxLjUgMzYuNyAzMS43IDM2LjQgMzEuOCAzNi40QzMyLjIgMzYuMiAzMy4yIDM1LjQgMzMuNCAzNS4yQzM0LjIgMzQuNSAzNS41IDMzIDM1LjggMzIuNkMzNS44IDMyLjUgMzYgMzIuMiAzNi4xIDMyQzM2LjQgMzEuOCAzNi42IDMxLjQgMzYuNiAzMS4yQzM2LjcgMzEuMSAzNi44IDMwLjkgMzYuOSAzMC44QzM3LjIgMzAuNCAzNy41IDI5LjYgMzcuNyAyOS4yQzM3LjcgMjkuMSAzNy44IDI4LjcgMzcuOSAyOC43QzM4LjEgMjguNSAzOC40IDI3LjEgMzguNSAyNi44QzM5IDI1LjIgMzkuMSAyMy43IDM5IDIyLjRDMzkgMjIuMiAzOC45IDIxLjkgMzguOSAyMS44QzM4LjkgMjEuNyAzOC45IDIxLjYgMzguOSAyMS40QzM4LjYgMjAuNSAzOC41IDE5LjkgMzguMiAxOUMzNy45IDE4LjUgMzcuNSAxNy41IDM3LjMgMTcuMkMzNyAxNi44IDM2LjggMTUuOCAzNi44IDE1LjJDMzYuOCAxMy44IDM3LjcgMTIuNyAzOS42IDEyLjJDNDAuMSAxMi4xIDQxLjMgMTEuOCA0Mi4xIDExLjdDNDMuNSAxMS41IDQzLjUgMTEuNSA0My40IDExLjNDNDIuOSAxMC43IDQwLjkgOS45IDM5LjIgOS43QzM3LjkgOS41IDM4LjEgOS41IDM3LjYgOUMzNyA4LjYgMzYuNCA4IDM2IDcuOUMzNiA3LjggMzUuOCA3LjggMzUuNyA3LjdDMzUuMSA3LjMgMzQuMiA3IDMzLjEgNi45QzMyLjYgNi43IDMxLjYgNi45IDMxIDdDMjkuNiA3LjMgMjguMyA4IDI3LjMgOS4yQzI2LjcgOS44IDI2LjIgMTAuOCAyNS43IDExLjdDMjUuNSAxMi4xIDI0LjggMTMuNCAyNC43IDEzLjdDMjQuNiAxMy45IDI0LjUgMTQuMSAyNC4xIDE0LjdDMjMuNSAxNS43IDIyLjEgMTYuOSAyMC42IDE3LjhDMjAuNSAxOCAyMC4zIDE4LjIgMjAuMSAxOC4zQzE5LjcgMTguNSAxOS40IDE4LjggMTkuMSAxOUMxOC45IDE5LjEgMTguNyAxOS4zIDE4LjUgMTkuNEMxOCAxOS44IDE3LjIgMjAuMyAxNyAyMC41QzE2LjkgMjAuNSAxNi44IDIwLjYgMTYuNyAyMC43QzE2LjMgMjAuOCAxNi4xIDIwLjkgMTYgMjAuOUMxNS41IDIwLjggMTQuOSAyMC41IDE0LjIgMjAuMkMxMy43IDE5LjggMTIuNyAxOC45IDEyLjQgMTguNkMxMi4zIDE4LjUgMTIuMiAxOC40IDEyLjEgMTguMkMxMS45IDE4IDExLjIgMTcuMSAxMSAxNi42QzEwLjkgMTYuNSAxMC44IDE2LjQgMTAuNyAxNi4zQzEwLjcgMTYuMiAxMC42IDE2LjEgMTAuNiAxNS45QzEwLjUgMTUuOSAxMC40IDE1LjcgMTAuNCAxNS42QzEwLjMgMTUuNSAxMC4yIDE1LjIgMTAuMSAxNUMxMCAxNC44IDkuOCAxNC40IDkuNyAxNC4yQzkuNiAxNCA5LjUgMTMuNyA5LjQgMTMuNkM5LjQgMTMuNCA5LjMgMTMuMiA5LjIgMTNDOS4yIDEyLjggOSAxMi42IDkgMTIuNUM4LjkgMTIuMyA4LjcgMTIuMSA4LjcgMTJDOC43IDEyIDguNSAxMS43IDguNSAxMS43QzguMyAxMS4yIDguMiAxMC45IDcuNSAxMEM2LjQgOC4zIDQuMiA2LjQgMi43IDUuOEMyIDUuNSAxLjYgNS40IDEuNSA1LjVaTTI4LjQgMTYuN0MyOS4yIDE2LjkgMjkuNyAxNy4yIDI5LjkgMTcuN0MzMC4xIDE4LjIgMzAgMTguOSAyOS42IDE5LjRDMjkuMiAxOS45IDI4LjIgMjAuOSAyNy42IDIxLjJDMjYuOCAyMS43IDI1LjMgMjIuNCAyNC4yIDIyLjdDMjMuOSAyMi44IDIzLjYgMjIuOSAyMy41IDIyLjlDMjIuOCAyMy4yIDIwLjcgMjMuNyAxOS42IDI0QzE5IDI0LjIgMTguNCAyNC4zIDE4LjEgMjQuNEMxNy45IDI0LjQgMTYuMSAyNC45IDE1LjMgMjUuMUMxNC42IDI1LjIgMTQuNyAyNS4xIDE1LjcgMjMuNkMxNi40IDIyLjcgMTguNSAyMC42IDE5LjQgMTkuOUMyMC44IDE4LjggMjEuNCAxOC40IDIzLjIgMTcuNkMyMy44IDE3LjQgMjUuNiAxNi44IDI1LjkgMTYuOEMyNS45IDE2LjggMjYuMyAxNi44IDI2LjYgMTYuN0MyNi44IDE2LjcgMjguMiAxNi43IDI4LjQgMTYuN1pNMzAuNCAyMC4yQzMwLjUgMjAuMyAzMC42IDIwLjYgMzAuNiAyMC43QzMxLjcgMjMuMSAzMy40IDI0LjYgMzUuNiAyNS4zQzM2LjEgMjUuNSAzNi43IDI1LjcgMzcuMiAyNS44QzM3LjcgMjUuOCAzNy44IDI1LjkgMzcuOCAyNi4xQzM3LjcgMjYuMiAzNy43IDI2LjMgMzcuNyAyNi41QzM3LjcgMjYuNiAzNy43IDI2LjggMzcuNiAyN0MzNy40IDI4LjUgMzYuOCAyOS45IDM2LjEgMzFDMzYuMSAzMS4yIDM1LjkgMzEuNCAzNS45IDMxLjZDMzUuNyAzMS45IDM1LjIgMzIuNiAzNC43IDMzLjNDMzIuNiAzNS42IDI5LjcgMzcuMyAyNi42IDM3LjhDMjYuNSAzNy44IDI2LjMgMzcuOSAyNi4yIDM3LjlDMjUuOCAzNy45IDIzLjcgMzcuOSAyMy4zIDM3LjlDMjMuMiAzNy45IDIzIDM3LjggMjIuOSAzNy44QzIxLjEgMzcuNiAxOS4zIDM2LjggMTggMzUuN0MxNy43IDM1LjQgMTcgMzQuNyAxNi44IDM0LjVDMTYuMyAzMy44IDE2LjEgMzMgMTYuMyAzMi41QzE2LjUgMzEuOCAxNi44IDMxLjYgMTcuOSAzMS4xQzE5LjEgMzAuNSAxOS40IDMwLjQgMjAuMiAzMEMyMS40IDI5LjQgMjMuMiAyOC40IDIzLjkgMjcuOUMyMy45IDI3LjggMjQuMiAyNy43IDI0LjUgMjcuNkMyNi4zIDI2LjMgMjggMjQuNiAyOC45IDIyLjlDMjkuNSAyMi4yIDI5LjcgMjEuNiAyOS45IDIwLjdDMzAuMSAyMCAzMC4yIDE5LjkgMzAuNCAyMC4yWiIvPjwvc3ZnPg=='
+    function MagpieLogo({ size = 24 } = {}) {
+      return h('span', {
+        'aria-hidden': true,
+        style: {
+          display: 'inline-block', flex: 'none', width: size, height: size,
+          backgroundColor: 'currentColor',
+          WebkitMaskImage: `url("${MAGPIE_LOGO}")`, maskImage: `url("${MAGPIE_LOGO}")`,
+          WebkitMaskRepeat: 'no-repeat', maskRepeat: 'no-repeat',
+          WebkitMaskPosition: 'center', maskPosition: 'center',
+          WebkitMaskSize: 'contain', maskSize: 'contain',
+        },
+      })
+    }
+
     function GearGlyph({ size = 16 } = {}) {
       return h('svg', {
         width: size, height: size, viewBox: '.5 .5 15 15', fill: 'none',
@@ -71,6 +89,12 @@ window.__ModuleLoader__.load({
       'card.notInstalledShort': '尚未安装 Magpie 引擎',
       'card.installed': 'Magpie 引擎已安装',
       'card.statusTitle': '引擎状态',
+      'card.engineName': 'Magpie 引擎',
+      'card.engineDesc': '内置实例 · 独立配置与随机端口',
+      'card.metaVersion': '版本',
+      'card.metaGateway': '网关地址',
+      'card.metaIntegration': '模型接入',
+      'card.metaIntegrationValue': 'Magpie 官方接入',
       'card.running': '运行中',
       'card.idle': '已就绪',
       'card.actionsTitle': '引擎操作',
@@ -151,6 +175,12 @@ window.__ModuleLoader__.load({
       'card.notInstalledShort': 'Magpie engine is not installed',
       'card.installed': 'Magpie engine installed',
       'card.statusTitle': 'Engine status',
+      'card.engineName': 'Magpie engine',
+      'card.engineDesc': 'Built-in instance · isolated config and random port',
+      'card.metaVersion': 'Version',
+      'card.metaGateway': 'Gateway',
+      'card.metaIntegration': 'Model integration',
+      'card.metaIntegrationValue': 'Magpie official integration',
       'card.running': 'Running',
       'card.idle': 'Ready',
       'card.actionsTitle': 'Engine actions',
@@ -653,6 +683,23 @@ window.__ModuleLoader__.load({
 @media(pointer:coarse){.nset-input{font-size:16px}}
 @media(max-width:767px){.nset-page{--nset-inset:20px}}
 
+/* ---- 引擎状态面板：官方 token 的有层次状态卡（图标井 + 状态点 + 信息带） ---- */
+.nstat{display:flex;flex-direction:column;gap:16px}
+.nstat-main{display:flex;align-items:center;gap:14px}
+.nstat-icon{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:var(--dsw-radius-lg,16px);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary)}
+.nstat-icon[data-active='true']{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,var(--dsw-alias-bg-module-platform));color:var(--dsw-alias-state-success-primary)}
+.nstat-dot{position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;box-shadow:0 0 0 2px var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2))}
+.nstat-text{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+.nstat-name{font-size:14px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary)}
+.nstat-sub{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nstat-meta{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center}
+.nstat-code{padding:1px 7px;border-radius:var(--dsw-radius-sm,8px);background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:17px}
+.nstat-strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:1px;border-radius:var(--dsw-radius-md,12px);overflow:hidden;background:var(--dsw-alias-border-l2)}
+.nstat-cell{display:flex;flex-direction:column;gap:3px;padding:10px 12px;background:var(--dsw-alias-bg-layer-3);min-width:0}
+.nstat-cell-k{font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary)}
+.nstat-cell-v{font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nstat-cell-v--mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px}
+
 /* ---- Spinner：对齐官方 Spinner primitive ---- */
 .dsh-magpie-spinner{display:inline-block;position:relative;flex:none;width:20px;height:20px;border-radius:50%;border:2px solid var(--dsw-alias-border-l2);animation:dsh-magpie-spin .8s linear infinite}
 .dsh-magpie-spinner::after{content:"";position:absolute;inset:-2px;border-radius:50%;background:conic-gradient(var(--dsw-alias-brand-primary) 72deg,transparent 0);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 0);mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 0)}
@@ -973,10 +1020,35 @@ window.__ModuleLoader__.load({
       const statusTag = (tone, text) => UI.Tag
         ? h(UI.Tag, { tone }, text)
         : h('span', { className: 'dsh-magpie-tag', 'data-tone': tone }, text)
+      const stateDot = (state) => h('span', { className: 'nstat-dot' },
+        UI.StateDot
+          ? h(UI.StateDot, { state, size: 12 })
+          : h('span', {
+              style: {
+                display: 'block', width: '100%', height: '100%', borderRadius: '50%',
+                background: state === 'done' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-idle-primary)',
+              },
+            }),
+      )
 
       const installed = Boolean(info?.installed)
       const installing = Boolean(info?.install?.installing)
       const progress = info?.install?.progress
+      const version = info?.version || info?.install?.lastResult?.tag || ''
+      const engineState = info?.engineState || 'stopped'
+      const running = installed && engineState === 'ready'
+      const gatewayHost = (() => {
+        try { return info?.gatewayUrl ? new URL(info.gatewayUrl).host : '' } catch { return '' }
+      })()
+      const engineStateDot = running ? 'done' : installing ? 'ongoing' : engineState === 'error' ? 'error' : 'idle'
+      const statusTone = running ? 'success' : engineState === 'error' ? 'danger' : installing ? 'info' : 'neutral'
+      const statusLabel = running
+        ? t('status.ready')
+        : engineState === 'error'
+          ? t('status.error')
+          : installing
+            ? t('status.installing')
+            : t('status.stopped')
 
       return h(
         'div',
@@ -993,15 +1065,38 @@ window.__ModuleLoader__.load({
             h('h3', { className: 'nset-group-title' }, t('card.statusTitle')),
             h('div', { className: 'nset-card' },
               h('div', { className: 'nset-row' },
-                h('div', { className: 'nset-row-text' },
-                  h('span', { className: 'nset-row-title' },
-                    installed ? t('card.installed') : t('card.notInstalledShort')),
-                  h('span', { className: 'nset-row-desc' },
-                    installed ? (info?.binaryName || 'magpie') : t('card.notInstalled')),
+                h('div', { className: 'nstat' , style: { width: '100%' } },
+                  h('div', { className: 'nstat-main' },
+                    h('span', { className: 'nstat-icon', 'data-active': running ? 'true' : 'false' },
+                      h(MagpieLogo, { size: 24 }),
+                      stateDot(engineStateDot),
+                    ),
+                    h('div', { className: 'nstat-text' },
+                      h('span', { className: 'nstat-name' }, t('card.engineName')),
+                      h('span', { className: 'nstat-sub' },
+                        installed ? t('card.engineDesc') : t('card.notInstalledShort')),
+                      h('span', { className: 'nstat-meta' },
+                        h('code', { className: 'nstat-code' }, info?.binaryName || 'magpie'),
+                        version ? statusTag('outline', version) : null,
+                      ),
+                    ),
+                    statusTag(statusTone, statusLabel),
+                  ),
+                  h('div', { className: 'nstat-strip' },
+                    h('div', { className: 'nstat-cell' },
+                      h('span', { className: 'nstat-cell-k' }, t('card.metaVersion')),
+                      h('span', { className: 'nstat-cell-v nstat-cell-v--mono' }, version || '—'),
+                    ),
+                    h('div', { className: 'nstat-cell' },
+                      h('span', { className: 'nstat-cell-k' }, t('card.metaGateway')),
+                      h('span', { className: 'nstat-cell-v nstat-cell-v--mono' }, gatewayHost || '—'),
+                    ),
+                    h('div', { className: 'nstat-cell' },
+                      h('span', { className: 'nstat-cell-k' }, t('card.metaIntegration')),
+                      h('span', { className: 'nstat-cell-v' }, t('card.metaIntegrationValue')),
+                    ),
+                  ),
                 ),
-                installed
-                  ? statusTag('success', t('status.ready'))
-                  : statusTag('neutral', t('status.stopped')),
               ),
               info?.detection?.hasDuplicate
                 ? h('div', { className: 'nset-row nset-row--stack' },
