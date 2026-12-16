@@ -12,10 +12,9 @@ window.__ModuleLoader__.load({
         const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
         const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
         const Tag = primitives && typeof primitives.Tag === 'function' ? primitives.Tag : null
-        const StateDot = primitives && typeof primitives.StateDot === 'function' ? primitives.StateDot : null
-        return { Button, Tag, StateDot }
+        return { Button, Tag }
       } catch {
-        return { Button: null, Tag: null, StateDot: null }
+        return { Button: null, Tag: null }
       }
     })()
 
@@ -688,7 +687,6 @@ window.__ModuleLoader__.load({
 .nstat-main{display:flex;align-items:center;gap:14px}
 .nstat-icon{position:relative;flex:none;display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:var(--dsw-radius-lg,16px);background:var(--dsw-alias-bg-module-platform);color:var(--dsw-alias-label-secondary)}
 .nstat-icon[data-active='true']{background:color-mix(in srgb,var(--dsw-alias-state-success-primary) 12%,var(--dsw-alias-bg-module-platform));color:var(--dsw-alias-state-success-primary)}
-.nstat-dot{position:absolute;right:-2px;bottom:-2px;width:12px;height:12px;border-radius:50%;box-shadow:0 0 0 2px var(--dsw-alias-settings-card-fill,var(--dsw-alias-bg-layer-2))}
 .nstat-text{display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
 .nstat-name{font-size:14px;line-height:20px;font-weight:500;color:var(--dsw-alias-label-primary)}
 .nstat-sub{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1020,16 +1018,6 @@ window.__ModuleLoader__.load({
       const statusTag = (tone, text) => UI.Tag
         ? h(UI.Tag, { tone }, text)
         : h('span', { className: 'dsh-magpie-tag', 'data-tone': tone }, text)
-      const stateDot = (state) => h('span', { className: 'nstat-dot' },
-        UI.StateDot
-          ? h(UI.StateDot, { state, size: 12 })
-          : h('span', {
-              style: {
-                display: 'block', width: '100%', height: '100%', borderRadius: '50%',
-                background: state === 'done' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-idle-primary)',
-              },
-            }),
-      )
 
       const installed = Boolean(info?.installed)
       const installing = Boolean(info?.install?.installing)
@@ -1040,7 +1028,6 @@ window.__ModuleLoader__.load({
       const gatewayHost = (() => {
         try { return info?.gatewayUrl ? new URL(info.gatewayUrl).host : '' } catch { return '' }
       })()
-      const engineStateDot = running ? 'done' : installing ? 'ongoing' : engineState === 'error' ? 'error' : 'idle'
       const statusTone = running ? 'success' : engineState === 'error' ? 'danger' : installing ? 'info' : 'neutral'
       const statusLabel = running
         ? t('status.ready')
@@ -1069,7 +1056,6 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'nstat-main' },
                     h('span', { className: 'nstat-icon', 'data-active': running ? 'true' : 'false' },
                       h(MagpieLogo, { size: 24 }),
-                      stateDot(engineStateDot),
                     ),
                     h('div', { className: 'nstat-text' },
                       h('span', { className: 'nstat-name' }, t('card.engineName')),
