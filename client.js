@@ -16,7 +16,6 @@ window.__ModuleLoader__.load({
         const icons = {
           download: pick('IconDownloadOutlineRegular'),
           trash: pick('IconTrashOutlineRegular'),
-          check: pick('IconCheckOutlineRegular'),
         }
         return { Button, Tag, icons }
       } catch {
@@ -1038,7 +1037,6 @@ window.__ModuleLoader__.load({
       const btnIcon = (kind, size = 16) => {
         if (kind === 'download') return UI.icons.download ? h(UI.icons.download, { size }) : null
         if (kind === 'trash') return UI.icons.trash ? h(UI.icons.trash, { size }) : h(TrashIcon, { size: size - 2 })
-        if (kind === 'check') return UI.icons.check ? h(UI.icons.check, { size }) : null
         if (kind === 'power') return h(PowerGlyph, { size })
         return null
       }
@@ -1169,7 +1167,7 @@ window.__ModuleLoader__.load({
                 h('button', {
                   className: btnClass('outline', 'md'),
                   style: dim('save'), disabled: Boolean(busy), onClick: onSave,
-                }, btnLabel('check', btnContent('save', t('card.save')))),
+                }, btnContent('save', t('card.save'))),
               ),
             ),
           ),
