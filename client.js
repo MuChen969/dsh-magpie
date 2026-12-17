@@ -10,11 +10,17 @@ window.__ModuleLoader__.load({
     const UI = (() => {
       try {
         const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client')
-        const Button = primitives && typeof primitives.Button === 'function' ? primitives.Button : null
-        const Tag = primitives && typeof primitives.Tag === 'function' ? primitives.Tag : null
-        return { Button, Tag }
+        const pick = (name) => primitives && typeof primitives[name] === 'function' ? primitives[name] : null
+        const Button = pick('Button')
+        const Tag = pick('Tag')
+        const icons = {
+          download: pick('IconDownloadOutlineRegular'),
+          trash: pick('IconTrashOutlineRegular'),
+          check: pick('IconCheckOutlineRegular'),
+        }
+        return { Button, Tag, icons }
       } catch {
-        return { Button: null, Tag: null }
+        return { Button: null, Tag: null, icons: {} }
       }
     })()
 
@@ -51,6 +57,19 @@ window.__ModuleLoader__.load({
           d: 'M13.0107 7.79377C12.9505 7.89401 12.9205 7.94413 12.9205 7.99951C12.9205 8.0549 12.9505 8.10502 13.0106 8.20528L13.9849 9.83006C14.045 9.93029 14.0751 9.9804 14.0751 10.0358C14.0751 10.0911 14.045 10.1413 13.9849 10.2415L13.0037 11.8777C12.9468 11.9726 12.9184 12.0201 12.8725 12.0461C12.8267 12.072 12.7713 12.072 12.6607 12.072H10.6704C10.5598 12.072 10.5045 12.072 10.4586 12.098C10.4128 12.1239 10.3843 12.1714 10.3274 12.2662L9.33825 13.9142C9.28133 14.009 9.25287 14.0564 9.20703 14.0823C9.16118 14.1083 9.10588 14.1083 8.99529 14.1083H7.00486C6.89426 14.1083 6.83896 14.1083 6.79312 14.0823C6.74727 14.0564 6.71881 14.009 6.6619 13.9142L5.67273 12.2662C5.61581 12.1714 5.58735 12.1239 5.54151 12.098C5.49566 12.072 5.44036 12.072 5.32977 12.072H3.33945C3.2288 12.072 3.17347 12.072 3.12761 12.0461C3.08176 12.0201 3.0533 11.9726 2.9964 11.8777L2.0152 10.2415C1.9551 10.1413 1.92505 10.0911 1.92505 10.0358C1.92505 9.9804 1.9551 9.93029 2.0152 9.83006L2.98951 8.20528C3.04963 8.10502 3.07969 8.0549 3.07969 7.99951C3.07968 7.94413 3.04961 7.89401 2.98946 7.79377L2.01529 6.17011C1.95514 6.06987 1.92507 6.01975 1.92507 5.96437C1.92506 5.90899 1.95512 5.85886 2.01524 5.7586L2.9964 4.1224C3.0533 4.0275 3.08176 3.98005 3.12761 3.95408C3.17347 3.92811 3.2288 3.92811 3.33945 3.92811H5.32977C5.44036 3.92811 5.49566 3.92811 5.54151 3.90216C5.58735 3.87621 5.61581 3.82879 5.67273 3.73397L6.6619 2.08599C6.71881 1.99116 6.74727 1.94375 6.79312 1.9178C6.83896 1.89185 6.89426 1.89185 7.00486 1.89185H8.99529C9.10588 1.89185 9.16118 1.89185 9.20703 1.9178C9.25287 1.94375 9.28133 1.99116 9.33825 2.08599L10.3274 3.73397C10.3843 3.82879 10.4128 3.87621 10.4586 3.90216C10.5045 3.92811 10.5598 3.92811 10.6704 3.92811H12.6607C12.7713 3.92811 12.8267 3.92811 12.8725 3.95408C12.9184 3.98005 12.9468 4.0275 13.0037 4.1224L13.9849 5.7586C14.045 5.85886 14.0751 5.90899 14.0751 5.96437C14.0751 6.01975 14.045 6.06987 13.9849 6.17011L13.0107 7.79377Z',
           stroke: 'currentColor', 'stroke-miterlimit': 10,
         }),
+      )
+    }
+
+    // Power symbol for Start/Stop: no power glyph exists in the official
+    // product icon set, so draw one in the same 1px outline style.
+    function PowerGlyph({ size = 16 } = {}) {
+      return h('svg', {
+        width: size, height: size, viewBox: '0 0 16 16', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': true, style: { display: 'block', flex: 'none' },
+      },
+        h('path', { d: 'M8 2v6' }),
+        h('path', { d: 'M12.27 4.4a6 6 0 1 1-8.51.03' }),
       )
     }
 
@@ -93,7 +112,7 @@ window.__ModuleLoader__.load({
       'card.metaVersion': '版本',
       'card.metaGateway': '网关地址',
       'card.metaIntegration': '模型接入',
-      'card.metaIntegrationValue': 'Magpie 官方接入',
+      'card.metaIntegrationValue': 'Magpie 模型路由器',
       'card.running': '运行中',
       'card.idle': '已就绪',
       'card.actionsTitle': '引擎操作',
@@ -179,7 +198,7 @@ window.__ModuleLoader__.load({
       'card.metaVersion': 'Version',
       'card.metaGateway': 'Gateway',
       'card.metaIntegration': 'Model integration',
-      'card.metaIntegrationValue': 'Magpie official integration',
+      'card.metaIntegrationValue': 'Magpie model router',
       'card.running': 'Running',
       'card.idle': 'Ready',
       'card.actionsTitle': 'Engine actions',
@@ -1014,6 +1033,19 @@ window.__ModuleLoader__.load({
       }
 
       const btnContent = (key, text) => busy === key ? h('span', {}, h(Spinner, { small: true }), text) : text
+      // Leading icon for action buttons: official DSH icons where they exist
+      // (download / trash / check), and the power glyph for start/stop.
+      const btnIcon = (kind, size = 16) => {
+        if (kind === 'download') return UI.icons.download ? h(UI.icons.download, { size }) : null
+        if (kind === 'trash') return UI.icons.trash ? h(UI.icons.trash, { size }) : h(TrashIcon, { size: size - 2 })
+        if (kind === 'check') return UI.icons.check ? h(UI.icons.check, { size }) : null
+        if (kind === 'power') return h(PowerGlyph, { size })
+        return null
+      }
+      const btnLabel = (kind, content) => h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+        btnIcon(kind),
+        content,
+      )
       const dim = (key) => (busy && busy !== key ? { opacity: 0.4 } : undefined)
       const statusTag = (tone, text) => UI.Tag
         ? h(UI.Tag, { tone }, text)
@@ -1137,7 +1169,7 @@ window.__ModuleLoader__.load({
                 h('button', {
                   className: btnClass('outline', 'md'),
                   style: dim('save'), disabled: Boolean(busy), onClick: onSave,
-                }, btnContent('save', t('card.save'))),
+                }, btnLabel('check', btnContent('save', t('card.save')))),
               ),
             ),
           ),
@@ -1157,7 +1189,7 @@ window.__ModuleLoader__.load({
                   className: btnClass('primary', 'md'),
                   style: dim('install'), disabled: Boolean(busy) || installing || installed, onClick: onInstall,
                   title: installed ? t('card.installDisabled') : undefined,
-                }, btnContent('install', installing ? t('card.installing') : t('card.install'))),
+                }, btnLabel('download', btnContent('install', installing ? t('card.installing') : t('card.install')))),
               ),
               h('div', { className: 'nset-row' },
                 h('div', { className: 'nset-row-text' },
@@ -1167,7 +1199,7 @@ window.__ModuleLoader__.load({
                 h('button', {
                   className: btnClass('outline', 'md'),
                   style: dim('engine'), disabled: Boolean(busy) || !installed, onClick: onToggleEngine,
-                }, btnContent('engine', info?.engineState === 'ready' ? t('card.stop') : t('card.start'))),
+                }, btnLabel('power', btnContent('engine', info?.engineState === 'ready' ? t('card.stop') : t('card.start')))),
               ),
               h('div', { className: 'nset-row' },
                 h('div', { className: 'nset-row-text' },
@@ -1178,10 +1210,7 @@ window.__ModuleLoader__.load({
                   className: btnClass('outline', 'md', 'danger'),
                   style: dim('uninstall-engine'), disabled: Boolean(busy) || !installed,
                   'aria-label': t('card.uninstall'), onClick: onUninstallEngine,
-                }, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-                  h(TrashIcon, { size: 14 }),
-                  btnContent('uninstall-engine', t('card.uninstall')),
-                )),
+                }, btnLabel('trash', btnContent('uninstall-engine', t('card.uninstall')))),
               ),
             ),
           ),
