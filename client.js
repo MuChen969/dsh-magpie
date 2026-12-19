@@ -121,7 +121,7 @@ window.__ModuleLoader__.load({
       'card.mirrorLabel': 'GitHub 镜像',
       'card.mirrorActive': '已生效',
       'card.mirrorPlaceholder': '默认使用官方 GitHub 地址。示例：https://gh-proxy.com/',
-      'card.mirrorHint': '请输入镜像地址前缀，保存后生效。',
+      'card.mirrorHint': '填写镜像地址前缀，保存后生效。',
       'card.mirrorSaveHint': '留空则使用官方 GitHub 地址。',
       'card.save': '保存',
       'card.install': '安装引擎',
